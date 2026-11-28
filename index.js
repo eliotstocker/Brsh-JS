@@ -67,6 +67,9 @@ class Shell extends EventEmitter {
 
         this.context.setVar('PATH', path);
         this.context.setVar('HOST', hostname);
+        //$0 is the shell itself at the prompt, a script run replaces it with its own name
+        this.context.setVar('0', 'brsh');
+        this.context.setVar('OPTIND', '1');
         if (!subshell) {
             const initialFlags = (interactive ? 'i' : '') + (command ? 'c' : '');
             if (initialFlags) {
@@ -715,6 +718,11 @@ class Shell extends EventEmitter {
         } else {
             this._handleCommandError(`${bin}: Command not found`, stderrDest, negate);
             return;
+        }
+
+        //$0 inside a script is the name it was run as. sourced scripts keep the caller's
+        if(instance instanceof ScriptCommand && !instance.source) {
+            instance.scriptName = bin;
         }
 
         if(instance.requiresFilesystem) {

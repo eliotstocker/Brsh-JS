@@ -862,3 +862,147 @@ describe('local outside a function', () => {
         expect(exitCode).toBeGreaterThan(0);
     });
 });
+
+describe('getopts', () => {
+    let shell;
+    beforeEach(async () => { shell = await createShell(); });
+
+    const vars = (...names) => Object.fromEntries(names.map(n => [n, shell.context.getVar(n)]));
+    const step = async cmd => {
+        const res = await run(shell, cmd);
+        return {...res, ...vars('opt', 'OPTARG', 'OPTIND')};
+    };
+
+    it('returns each option in turn and then reports the end', async () => {
+        await shell.onCommand('set -- -a -b');
+        const first = await step('getopts ab opt');
+        expect(first).toMatchObject({exitCode: 0, opt: 'a', OPTIND: '2'});
+        const second = await step('getopts ab opt');
+        expect(second).toMatchObject({exitCode: 0, opt: 'b', OPTIND: '3'});
+        const end = await step('getopts ab opt');
+        expect(end).toMatchObject({exitCode: 1, opt: '?', OPTIND: '3'});
+    });
+
+    it('options without an argument leave OPTARG unset', async () => {
+        shell.context.setVar('OPTARG', 'stale');
+        await shell.onCommand('set -- -a');
+        const res = await step('getopts a opt');
+        expect(res.OPTARG).toBe('');
+        expect('OPTARG' in shell.context.vars).toBe(false);
+    });
+
+    it('reads an option argument from the next word', async () => {
+        await shell.onCommand('set -- -f file.txt rest');
+        expect(await step('getopts f: opt')).toMatchObject({exitCode: 0, opt: 'f', OPTARG: 'file.txt', OPTIND: '3'});
+        expect(await step('getopts f: opt')).toMatchObject({exitCode: 1, OPTIND: '3'});
+    });
+
+    it('reads an option argument attached to the option', async () => {
+        await shell.onCommand('set -- -ffile.txt');
+        expect(await step('getopts f: opt')).toMatchObject({exitCode: 0, opt: 'f', OPTARG: 'file.txt', OPTIND: '2'});
+    });
+
+    it('walks a cluster of options one at a time', async () => {
+        await shell.onCommand('set -- -abc rest');
+        expect(await step('getopts abc opt')).toMatchObject({opt: 'a', OPTIND: '1'});
+        expect(await step('getopts abc opt')).toMatchObject({opt: 'b', OPTIND: '1'});
+        expect(await step('getopts abc opt')).toMatchObject({opt: 'c', OPTIND: '2'});
+        expect(await step('getopts abc opt')).toMatchObject({exitCode: 1, OPTIND: '2'});
+    });
+
+    it('lets the last option in a cluster take the rest of the word as its argument', async () => {
+        await shell.onCommand('set -- -abvalue');
+        expect(await step('getopts ab: opt')).toMatchObject({opt: 'a', OPTIND: '1'});
+        expect(await step('getopts ab: opt')).toMatchObject({opt: 'b', OPTARG: 'value', OPTIND: '2'});
+    });
+
+    it('takes the next word as the argument for the last option in a cluster', async () => {
+        await shell.onCommand('set -- -ab value');
+        await step('getopts ab: opt');
+        expect(await step('getopts ab: opt')).toMatchObject({opt: 'b', OPTARG: 'value', OPTIND: '3'});
+    });
+
+    it('reports an unknown option with a message, as ? with OPTARG unset', async () => {
+        await shell.onCommand('set -- -z');
+        const res = await step('getopts ab opt');
+        expect(res).toMatchObject({exitCode: 0, opt: '?', OPTARG: '', OPTIND: '2'});
+        expect(res.errors.join(' ')).toMatch(/illegal option -- z/);
+    });
+
+    it('in silent mode an unknown option is ? with the letter in OPTARG and no message', async () => {
+        await shell.onCommand('set -- -z');
+        const res = await step('getopts :ab opt');
+        expect(res).toMatchObject({exitCode: 0, opt: '?', OPTARG: 'z'});
+        expect(res.errors).toEqual([]);
+    });
+
+    it('reports a missing argument with a message, as ?', async () => {
+        await shell.onCommand('set -- -f');
+        const res = await step('getopts f: opt');
+        expect(res).toMatchObject({exitCode: 0, opt: '?', OPTARG: '', OPTIND: '2'});
+        expect(res.errors.join(' ')).toMatch(/option requires an argument -- f/);
+    });
+
+    it('in silent mode a missing argument is : with the letter in OPTARG and no message', async () => {
+        await shell.onCommand('set -- -f');
+        const res = await step('getopts :f: opt');
+        expect(res).toMatchObject({exitCode: 0, opt: ':', OPTARG: 'f'});
+        expect(res.errors).toEqual([]);
+    });
+
+    it('-- ends the options and is consumed', async () => {
+        await shell.onCommand('set -- -a -- -b');
+        await step('getopts ab opt');
+        expect(await step('getopts ab opt')).toMatchObject({exitCode: 1, opt: '?', OPTIND: '3'});
+    });
+
+    it('stops at the first non-option word', async () => {
+        await shell.onCommand('set -- file -a');
+        expect(await step('getopts a opt')).toMatchObject({exitCode: 1, OPTIND: '1'});
+    });
+
+    it('treats a lone - as a non-option', async () => {
+        await shell.onCommand('set -- - -a');
+        expect(await step('getopts a opt')).toMatchObject({exitCode: 1, OPTIND: '1'});
+    });
+
+    it('parses the given words instead of the positional parameters', async () => {
+        await shell.onCommand('set -- -z');
+        expect(await step('getopts a opt -a')).toMatchObject({exitCode: 0, opt: 'a', OPTIND: '2'});
+    });
+
+    it('starts again when OPTIND is set back to 1', async () => {
+        await shell.onCommand('set -- -a');
+        await step('getopts a opt');
+        expect((await step('getopts a opt')).exitCode).toBe(1);
+        await shell.onCommand('OPTIND=1');
+        expect(await step('getopts a opt')).toMatchObject({exitCode: 0, opt: 'a', OPTIND: '2'});
+    });
+
+    it('starts with OPTIND at 1', async () => {
+        expect(shell.context.getVar('OPTIND')).toBe('1');
+    });
+
+    it('ends cleanly with no arguments at all', async () => {
+        expect(await step('getopts a opt')).toMatchObject({exitCode: 1, opt: '?', OPTIND: '1'});
+    });
+
+    it('needs an optstring and a name', async () => {
+        const res = await run(shell, 'getopts a');
+        expect(res.exitCode).toBe(2);
+        expect(res.errors.join(' ')).toMatch(/usage: getopts/);
+        expect((await run(shell, 'getopts')).exitCode).toBe(2);
+    });
+
+    it('rejects an invalid variable name', async () => {
+        const res = await run(shell, 'getopts a 1bad');
+        expect(res.exitCode).toBe(1);
+        expect(res.errors.join(' ')).toMatch(/not a valid identifier/);
+    });
+
+    it('does not treat a colon option letter as valid', async () => {
+        await shell.onCommand('set -- -:');
+        const res = await step('getopts ab opt');
+        expect(res.opt).toBe('?');
+    });
+});

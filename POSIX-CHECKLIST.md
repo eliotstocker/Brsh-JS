@@ -24,7 +24,7 @@ Track progress toward a POSIX-compliant `sh` implementation in Brsh-JS.
 - [x] `if` / `elif` / `else` / `fi`
 - [x] `while` / `do` / `done`
 - [x] `for var in list; do … done`
-- [x] `case … in … esac`
+- [x] `case … in … esac` *(patterns support globs, `[…]` classes, `|` alternatives, and quoted or backslash-escaped characters such as `\?)`)*
 - [x] `break [n]` — exit loop
 - [x] `continue [n]` — next iteration
 - [x] One-line forms in scripts (`if a; then b; elif c; then d; else e; fi`, `for … ; do …; done`, `while … ; do …; done`, `then`/`else`/`do` followed by a command on the same line)
@@ -46,7 +46,7 @@ Track progress toward a POSIX-compliant `sh` implementation in Brsh-JS.
 - [x] `$1` … `$n` — positional parameters
 - [x] `$@` — all positional params as separate words *(`"$@"` in scripts, functions and `for` lists; expands to nothing with no args)*
 - [x] `$*` — all positional params joined into one word *(unquoted form tested; `"$*"` not separately verified)*
-- [ ] `$0` — script / shell name
+- [x] `$0` — script / shell name *(`brsh` at the prompt, the name a script was run as inside it, the caller's for a sourced script; a script found via `PATH` shows the name as typed, not its full path)*
 - [ ] `$$` — current PID *(can be faked)*
 - [x] `${var:-default}` — use default if unset/empty *(defaults may contain quotes, `$VAR` and `$(...)`; the colon-less `${var-default}` forms behave identically since empty variables are stored as unset)*
 - [x] `${var:=default}` — assign default if unset/empty
@@ -86,7 +86,7 @@ Track progress toward a POSIX-compliant `sh` implementation in Brsh-JS.
 - [ ] `trap cmd sig`
 - [ ] `times`
 - [ ] `wait [pid]`
-- [ ] `getopts optstring var`
+- [x] `getopts optstring var` *(flags, `-f arg` and `-farg`, clusters like `-abc`, `--`, silent `:` mode, explicit word list, `OPTIND` and `OPTARG`; a child script starts at `OPTIND=1`)*
 
 ### Other Shell Features
 - [x] `set -e` (errexit)
@@ -153,7 +153,7 @@ Track progress toward a POSIX-compliant `sh` implementation in Brsh-JS.
 
 1. **Input redirect (`<`)** — needed for many real scripts
 2. **`eval` / `readonly` / `trap` / `exec`** — remaining special builtins
-3. **`$0`** — script / shell name (currently expands to empty in scripts)
+3. **`eval` / `readonly`** — remaining variable builtins
 4. **`${var#pat}` / `${var%pat}` pattern removal** — the remaining common parameter expansion forms
 5. **`wc`, `head`, `sort`, `uniq`, `tr`, `cut`** — most-used text utilities
 6. **`basename` / `dirname`** — common path helpers

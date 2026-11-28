@@ -946,3 +946,231 @@ describe('one-line control flow', () => {
         expect(await out('/scripts/case.sh q')).toEqual(['many', 'after']);
     });
 });
+
+describe('$0', () => {
+    let shell;
+    const scripts = {
+        'zero.sh': '#!/sh.js\necho "zero=$0"\nf() {\necho "in-f:$0"\n}\nf\nshift\necho "after-shift:$0"',
+        'outer.sh': '#!/sh.js\necho "outer:$0"\n/scripts/zero.sh\necho "outer-again:$0"',
+        'src.sh': '#!/sh.js\necho "sourced:$0"',
+        'usage.sh': '#!/sh.js\nif [ $# -lt 1 ]; then echo "usage: $0 <file>"; fi',
+        'braces.sh': '#!/sh.js\necho "${0}" "$0" $0',
+        'cmp.sh': '#!/sh.js\nif [ "$0" = "/scripts/cmp.sh" ]; then echo same; else echo different; fi',
+        'case.sh': '#!/sh.js\ncase "$0" in\n*cmp*) echo has-cmp;;\n*) echo no-cmp;;\nesac',
+        'sub.sh': '#!/sh.js\nX=$(echo $0)\necho "sub:$X"',
+        'pipe.sh': '#!/sh.js\necho $0 | cat',
+        'default.sh': '#!/sh.js\necho "${0:-fallback}"',
+        'length.sh': '#!/sh.js\necho ${#0}'
+    };
+
+    beforeEach(async () => {
+        shell = await createShell({
+            filesystem: {scripts},
+            cwd: '/scripts',
+            permissions: execPerms(...Object.keys(scripts).map(n => `/scripts/${n}`))
+        });
+    });
+
+    const out = async cmd => (await run(shell, cmd)).output;
+
+    it('is the shell name at the prompt', async () => {
+        expect(await out('echo $0')).toEqual(['brsh']);
+        expect(await out('echo "$0" ${0}')).toEqual(['brsh brsh']);
+    });
+
+    it('is the path a script was run as', async () => {
+        expect(await out('/scripts/zero.sh a')).toEqual(['zero=/scripts/zero.sh', 'in-f:/scripts/zero.sh', 'after-shift:/scripts/zero.sh']);
+    });
+
+    it('keeps the relative form it was run with', async () => {
+        expect((await out('./zero.sh a'))[0]).toBe('zero=./zero.sh');
+    });
+
+    it('is not touched by shift or function calls', async () => {
+        const lines = await out('/scripts/zero.sh a b');
+        expect(lines).toEqual(['zero=/scripts/zero.sh', 'in-f:/scripts/zero.sh', 'after-shift:/scripts/zero.sh']);
+    });
+
+    it('is per script, so a child script has its own and the parent keeps its own', async () => {
+        const res = await run(shell, '/scripts/outer.sh');
+        expect(res.output.filter(l => !l.startsWith('in-f') && !l.startsWith('after-shift'))).toEqual([
+            'outer:/scripts/outer.sh', 'zero=/scripts/zero.sh', 'outer-again:/scripts/outer.sh'
+        ]);
+    });
+
+    it('is the caller\'s for a sourced script', async () => {
+        expect(await out('source /scripts/src.sh')).toEqual(['sourced:brsh']);
+    });
+
+    it('works in a usage message', async () => {
+        expect(await out('/scripts/usage.sh')).toEqual(['usage: /scripts/usage.sh <file>']);
+        expect(await out('/scripts/usage.sh somefile')).toEqual([]);
+    });
+
+    it('expands as $0, ${0} and "$0"', async () => {
+        expect(await out('/scripts/braces.sh')).toEqual(['/scripts/braces.sh /scripts/braces.sh /scripts/braces.sh']);
+    });
+
+    it('can be compared in a test and matched in a case', async () => {
+        expect(await out('/scripts/cmp.sh')).toEqual(['same']);
+        expect(await out('/scripts/case.sh')).toEqual(['no-cmp']);
+        expect(await out('/scripts/cmp.sh extra')).toEqual(['same']);
+    });
+
+    it('is visible in command substitution and pipes', async () => {
+        expect(await out('/scripts/sub.sh')).toEqual(['sub:/scripts/sub.sh']);
+        expect(await out('/scripts/pipe.sh')).toEqual(['/scripts/pipe.sh']);
+    });
+
+    it('works with parameter expansion forms', async () => {
+        expect(await out('/scripts/default.sh')).toEqual(['/scripts/default.sh']);
+        expect(await out('/scripts/length.sh')).toEqual([String('/scripts/length.sh'.length)]);
+    });
+
+    it('is not listed among positional parameters or counted in $#', async () => {
+        await shell.onCommand('set -- a b');
+        expect(await out('echo $# $1 $2 $0')).toEqual(['2 a b brsh']);
+    });
+});
+
+describe('getopts idioms', () => {
+    let shell;
+    const parse = [
+        '#!/sh.js',
+        'verbose=0',
+        'while getopts ":vf:o:" opt; do',
+        'case $opt in',
+        'v) verbose=1;;',
+        'f) echo "file=$OPTARG";;',
+        'o) echo "out=$OPTARG";;',
+        '\\?) echo "bad option: $OPTARG";;',
+        ':) echo "missing argument for: $OPTARG";;',
+        'esac',
+        'done',
+        'shift $((OPTIND - 1))',
+        'echo "verbose=$verbose rest=$# [$@]"'
+    ].join('\n');
+    const scripts = {
+        'parse.sh': parse,
+        'unsilent.sh': '#!/sh.js\nwhile getopts "a" o; do\necho "got $o"\ndone\necho done',
+        'fn.sh': '#!/sh.js\nparse() {\nOPTIND=1\nwhile getopts "ab:" o; do\necho "fn:$o:$OPTARG"\ndone\nshift $((OPTIND - 1))\necho "fn-rest:$@"\n}\nparse -a -b val one two\nparse -b other',
+        'forward.sh': '#!/sh.js\nwhile getopts "n:" o; do\necho "n=$OPTARG"\ndone\nshift $((OPTIND - 1))\nfor a in "$@"; do\necho "[$a]"\ndone',
+        'child.sh': '#!/sh.js\nwhile getopts "x" o; do\necho "child:$o"\ndone\necho "child OPTIND=$OPTIND"',
+        'parent.sh': '#!/sh.js\nwhile getopts "p" o; do\necho "parent:$o"\ndone\n/scripts/child.sh -x\necho "parent OPTIND=$OPTIND"',
+        'usage.sh': '#!/sh.js\nusage() {\necho "usage: $0 [-h] file"\n}\nwhile getopts "h" o; do\ncase $o in\nh) usage;;\n\\?) usage;;\nesac\ndone',
+        'if.sh': '#!/sh.js\nif getopts "a" o; then echo "found $o"; else echo "none"; fi',
+        'count.sh': '#!/sh.js\nn=0\nwhile getopts "v" o; do n=$((n + 1)); done\necho "verbosity=$n"'
+    };
+
+    beforeEach(async () => {
+        shell = await createShell({
+            filesystem: {scripts},
+            permissions: execPerms(...Object.keys(scripts).map(n => `/scripts/${n}`))
+        });
+    });
+
+    const out = async cmd => (await run(shell, cmd)).output;
+
+    it('parses flags, options with arguments and leftover words', async () => {
+        expect(await out('/scripts/parse.sh -v -f a.txt x y')).toEqual(['file=a.txt', 'verbose=1 rest=2 [x y]']);
+    });
+
+    it('handles clusters and attached arguments', async () => {
+        expect(await out('/scripts/parse.sh -vfa.txt -o out')).toEqual(['file=a.txt', 'out=out', 'verbose=1 rest=0 []']);
+    });
+
+    it('stops at -- so later words are not options', async () => {
+        expect(await out('/scripts/parse.sh -v -- -f x')).toEqual(['verbose=1 rest=2 [-f x]']);
+    });
+
+    it('matches an unknown option with the \\? case pattern', async () => {
+        expect(await out('/scripts/parse.sh -x')).toEqual(['bad option: x', 'verbose=0 rest=0 []']);
+    });
+
+    it('matches a missing argument with the : case pattern', async () => {
+        expect(await out('/scripts/parse.sh -f')).toEqual(['missing argument for: f', 'verbose=0 rest=0 []']);
+    });
+
+    it('does nothing with no arguments', async () => {
+        expect(await out('/scripts/parse.sh')).toEqual(['verbose=0 rest=0 []']);
+    });
+
+    it('reports bad options on stderr in non-silent mode and carries on', async () => {
+        const res = await run(shell, '/scripts/unsilent.sh -a -z -a');
+        expect(res.output).toEqual(['got a', 'got ?', 'got a', 'done']);
+        expect(res.errors.join(' ')).toMatch(/illegal option -- z/);
+    });
+
+    it('works inside a function, which can reset OPTIND between calls', async () => {
+        expect(await out('/scripts/fn.sh')).toEqual([
+            'fn:a:', 'fn:b:val', 'fn-rest:one two',
+            'fn:b:other', 'fn-rest:'
+        ]);
+    });
+
+    it('leaves the remaining words intact for later use', async () => {
+        expect(await out('/scripts/forward.sh -n 1 -n 2 "two words" plain')).toEqual(['n=1', 'n=2', '[two words]', '[plain]']);
+    });
+
+    it('starts a child script at OPTIND 1 and leaves the parent\'s alone', async () => {
+        expect(await out('/scripts/parent.sh -p')).toEqual(['parent:p', 'child:x', 'child OPTIND=2', 'parent OPTIND=2']);
+    });
+
+    it('can be used for a usage message with $0', async () => {
+        expect(await out('/scripts/usage.sh -h')).toEqual(['usage: /scripts/usage.sh [-h] file']);
+    });
+
+    it('works as an if condition', async () => {
+        expect(await out('/scripts/if.sh -a')).toEqual(['found a']);
+        expect(await out('/scripts/if.sh')).toEqual(['none']);
+    });
+
+    it('counts repeated flags', async () => {
+        expect(await out('/scripts/count.sh -v -vv')).toEqual(['verbosity=3']);
+    });
+});
+
+describe('case pattern quoting', () => {
+    let shell;
+    const caseScript = pattern => `#!/sh.js\nopt='?'\ncase $opt in\n${pattern}) echo matched;;\n*) echo nomatch;;\nesac`;
+    const patterns = {'backslash-q': '\\?', 'glob-q': '?', 'dq': '"?"', 'sq': "'?'", 'alt': 'a|\\?', 'class': '[?]',
+        'star': '*', 'escaped-star': '\\*', 'dq-star': '"*"', 'escaped-letter': '\\a'};
+    const scripts = Object.fromEntries(Object.entries(patterns).map(([name, p]) => [`${name}.sh`, caseScript(p)]));
+
+    beforeEach(async () => {
+        shell = await createShell({
+            filesystem: {scripts},
+            permissions: execPerms(...Object.keys(scripts).map(n => `/scripts/${n}`))
+        });
+    });
+
+    const result = async name => (await run(shell, `/scripts/${name}.sh`)).output[0];
+
+    it('matches a backslash escaped ? against a literal ?', async () => {
+        expect(await result('backslash-q')).toBe('matched');
+    });
+
+    it('still treats a bare ? and * as globs', async () => {
+        expect(await result('glob-q')).toBe('matched');
+        expect(await result('star')).toBe('matched');
+        expect(await result('class')).toBe('matched');
+    });
+
+    it('matches a quoted ? literally', async () => {
+        expect(await result('dq')).toBe('matched');
+        expect(await result('sq')).toBe('matched');
+    });
+
+    it('does not let an escaped or quoted * match everything', async () => {
+        expect(await result('escaped-star')).toBe('nomatch');
+        expect(await result('dq-star')).toBe('nomatch');
+    });
+
+    it('works inside alternatives', async () => {
+        expect(await result('alt')).toBe('matched');
+    });
+
+    it('an escaped ordinary letter just matches that letter', async () => {
+        expect(await result('escaped-letter')).toBe('nomatch');
+    });
+});
