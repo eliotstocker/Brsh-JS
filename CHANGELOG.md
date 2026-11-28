@@ -1,3 +1,11 @@
+## [3.11.1](https://github.com/eliotstocker/Brsh-JS/compare/v3.11.0...v3.11.1) (2026-11-28)
+
+
+### Bug Fixes
+
+* more POSIX compatibility ($0, getopts, case pattern quoting) ([e77e9a1](https://github.com/eliotstocker/Brsh-JS/commit/e77e9a1bfc556e62b967077ca2b338e1552fc264))
+* **wbt:** keep wllama working after a filesystem restore and repair broken installs ([12ad488](https://github.com/eliotstocker/Brsh-JS/commit/12ad488d90bb5a9175d013acf5ea006242e2abf2))
+
 # [3.11.0](https://github.com/eliotstocker/Brsh-JS/compare/v3.10.10...v3.11.0) (2026-11-28)
 
 
