@@ -353,6 +353,53 @@ describe('BRFS Indexed Binary Container & Client-Side Persistence', () => {
         expect(shell.context.fs.getMode('/data/msg.txt')).toBe(0o600);
     });
 
+    it('restores a command whose source is a CommonJS module as a script file that runs', async () => {
+        const modCmd = function modCmd() {};
+        modCmd.__source = [
+            "'use strict';",
+            'module.exports = class extends Command {',
+            "    static get name() { return 'modcmd'; }",
+            "    run() { this.stdOut = 'from module'; return Promise.resolve(); }",
+            '};'
+        ].join('\n');
+
+        const shell1 = await createShell({
+            filesystem: { bin: { modcmd: modCmd } },
+            permissions: { '/bin/modcmd': 0o755 }
+        });
+        const bytes = await FilesystemStorage.save(shell1);
+        const shell2 = await createShell({ filesystem: bytes });
+
+        expect(typeof shell2.context.fs.getFileByPath('/bin/modcmd')).toBe('string');
+        const res = await run(shell2, '/bin/modcmd');
+        expect(res.errors).toEqual([]);
+        expect(res.output).toEqual(['from module']);
+    });
+
+    it('still restores a command whose source is a bare class expression', async () => {
+        const exprCmd = function exprCmd() {};
+        exprCmd.__source = "class extends Command { static get name() { return 'exprcmd'; } run() { this.stdOut = 'from expression'; return Promise.resolve(); } }";
+
+        const shell1 = await createShell({
+            filesystem: { bin: { exprcmd: exprCmd } },
+            permissions: { '/bin/exprcmd': 0o755 }
+        });
+        const shell2 = await createShell({ filesystem: await FilesystemStorage.save(shell1) });
+
+        expect(typeof shell2.context.fs.getFileByPath('/bin/exprcmd')).toBe('function');
+        expect((await run(shell2, '/bin/exprcmd')).output).toEqual(['from expression']);
+    });
+
+    it('drops a command whose stored source cannot be parsed or run at all', async () => {
+        const broken = function broken() {};
+        broken.__source = 'throw new Error("boom")';
+
+        const shell1 = await createShell({ filesystem: { bin: { broken } }, permissions: { '/bin/broken': 0o755 } });
+        const shell2 = await createShell({ filesystem: await FilesystemStorage.save(shell1) });
+        const fileAfter = shell2.context.fs.getFileByPath('/bin/broken');
+        expect(typeof fileAfter === 'function').toBe(false);
+    });
+
     it('persists and restores from IndexedDB via FilesystemStorage.save / load / loadOrFetch', async () => {
         // Minimal in-memory IndexedDB mock
         const stores = new Map();

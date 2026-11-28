@@ -1219,6 +1219,71 @@ describe('WBT Wllama v3 WASM & WebGPU package (`wllama`, `llama`, `llama-cli`)',
         expect(typeof mod.exports).toBe('function');
     });
 
+    it('keeps wllama, llama and llama-cli working after the filesystem is saved and restored', async () => {
+        const { FilesystemStorage } = require('../lib/BinaryContainer.js');
+        const bytes = await FilesystemStorage.save(shell);
+        const restored = await createShell({ filesystem: bytes });
+
+        for (const bin of ['wllama', 'llama', 'llama-cli']) {
+            expect(restored.context.fs.exists(`/bin/${bin}`), `${bin} should exist`).toBe(true);
+            const help = await run(restored, `${bin} --help`);
+            expect(help.errors, bin).toEqual([]);
+            expect(help.exitCode, bin).toBe(0);
+            expect(help.output.join('\n'), bin).toContain(`Usage: ${bin}`);
+        }
+
+        const version = await run(restored, 'wllama --version');
+        expect(version.exitCode).toBe(0);
+        expect(version.output.join('\n')).toContain('wllama');
+        expect(restored.context.fs.exists('/usr/lib/wllama/package.json')).toBe(true);
+    });
+
+    it('flags an install whose commands are missing, and `wbt install` repairs it', async () => {
+        //what an older build left behind after a restore: the package dir survives but the command files are gone
+        for (const f of ['wllama.js', 'llama.js', 'llama-cli.js']) {
+            shell.context.fs.deleteFileByPath(`/usr/lib/wllama/${f}`);
+        }
+        expect((await run(shell, 'llama --help')).errors.join(' ')).toMatch(/Command not found/);
+
+        const broken = await run(shell, 'wbt list --installed');
+        expect(broken.output.join('\n')).toMatch(/wllama.*\[installed, needs repair/);
+
+        const repair = await run(shell, 'wbt install wllama');
+        expect(repair.exitCode).toBe(0);
+        expect(repair.output.join('\n')).toMatch(/repairing the install/);
+        expect(repair.output.join('\n')).not.toContain('already the newest version');
+
+        for (const bin of ['wllama', 'llama', 'llama-cli']) {
+            const help = await run(shell, `${bin} --help`);
+            expect(help.errors, bin).toEqual([]);
+            expect(help.exitCode, bin).toBe(0);
+        }
+        const healthy = await run(shell, 'wbt list --installed');
+        expect(healthy.output.join('\n')).toContain('[installed]');
+        expect(healthy.output.join('\n')).not.toContain('needs repair');
+    });
+
+    it('does not reinstall a healthy package', async () => {
+        const again = await run(shell, 'wbt install wllama');
+        expect(again.output.join('\n')).toContain('is already the newest version');
+        expect(again.output.join('\n')).not.toContain('repairing');
+    });
+
+    it('repairs when only an alias is missing', async () => {
+        shell.context.fs.deleteFileByPath('/usr/lib/wllama/llama-cli.js');
+        const repair = await run(shell, 'wbt install wllama');
+        expect(repair.output.join('\n')).toMatch(/llama-cli missing/);
+        expect((await run(shell, 'llama-cli --help')).exitCode).toBe(0);
+    });
+
+    it('lists wllama as installed after a restore', async () => {
+        const { FilesystemStorage } = require('../lib/BinaryContainer.js');
+        const restored = await createShell({ filesystem: await FilesystemStorage.save(shell) });
+        restored.context.setCommand(createTestWbt());
+        const res = await run(restored, 'wbt list --installed');
+        expect(res.output.join('\n')).toContain('wllama');
+    });
+
     it('runs one-shot chat completions from a local filesystem .gguf model, piped stdin, or -f file with WebGPU or --no-gpu', async () => {
         const res1 = await run(
             shell,
