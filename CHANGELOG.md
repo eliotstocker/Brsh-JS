@@ -1,3 +1,10 @@
+## [3.11.2](https://github.com/eliotstocker/Brsh-JS/compare/v3.11.1...v3.11.2) (2026-12-01)
+
+
+### Bug Fixes
+
+* resolve InteractiveCommand TUI wrap, resize, erase, and URL linking bugs ([9f3b367](https://github.com/eliotstocker/Brsh-JS/commit/9f3b367db331a5590f0348d0f4c39e828fdcc62f))
+
 ## [3.11.1](https://github.com/eliotstocker/Brsh-JS/compare/v3.11.0...v3.11.1) (2026-11-28)
 
 
