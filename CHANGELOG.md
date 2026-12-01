@@ -1,3 +1,10 @@
+## [3.11.4](https://github.com/eliotstocker/Brsh-JS/compare/v3.11.3...v3.11.4) (2026-12-01)
+
+
+### Bug Fixes
+
+* prevent row height inflation and viewport overflow on mobile/foldable browsers ([2a16ad9](https://github.com/eliotstocker/Brsh-JS/commit/2a16ad95fc51152f53078b67fcab8356a2359d00))
+
 ## [3.11.3](https://github.com/eliotstocker/Brsh-JS/compare/v3.11.2...v3.11.3) (2026-12-01)
 
 
