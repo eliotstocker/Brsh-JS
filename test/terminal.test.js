@@ -1420,6 +1420,65 @@ describe('Output Typing Animation Suppression', () => {
             const css = fs.readFileSync(cssPath, 'utf8');
             expect(css).toMatch(/\.terminal--wrap\s+\.terminal__line:not\(\.terminal__row\)/);
             expect(css).toMatch(/\.terminal--wrap\s+\.terminal__row\s*\{[^}]*white-space:\s*pre;[^}]*overflow:\s*hidden;/);
+            expect(css).toMatch(/-webkit-text-size-adjust:\s*100%;\s*text-size-adjust:\s*100%;/);
+            expect(css).toMatch(/\.terminal__row\s*\{[^}]*height:\s*1\.15em;[^}]*line-height:\s*1\.15em;/);
+        });
+
+        it('uses max(charRect.height, rowRect.height) and listens to visualViewport resize', () => {
+            const vvListeners = {};
+            globalThis.window.visualViewport = {
+                addEventListener(ev, fn) {
+                    if (!vvListeners[ev]) vvListeners[ev] = [];
+                    vvListeners[ev].push(fn);
+                },
+                removeEventListener(ev, fn) {
+                    const list = vvListeners[ev];
+                    if (!list) return;
+                    const idx = list.indexOf(fn);
+                    if (idx !== -1) list.splice(idx, 1);
+                },
+                dispatchEvent(ev) {
+                    for (const fn of vvListeners[ev] || []) fn();
+                }
+            };
+
+            const el = document.createElement('div');
+            el.clientWidth = 800;
+            el.clientHeight = 500;
+            el.getBoundingClientRect = () => ({ left: 0, top: 0, width: 800, height: 500 });
+
+            const origCreate = globalThis.document.createElement;
+            globalThis.document.createElement = (tag) => {
+                const node = origCreate(tag);
+                if (tag === 'span') {
+                    node.getBoundingClientRect = () => ({ left: 0, top: 0, width: 10, height: 18 });
+                } else if (tag === 'li') {
+                    // Simulate inflated/fallback row height (25px > charRect 18px)
+                    node.getBoundingClientRect = () => ({ left: 0, top: 0, width: 800, height: 25 });
+                }
+                return node;
+            };
+
+            try {
+                const term = new Terminal({
+                    el,
+                    Shell: false
+                });
+                // Initial flush created <li> rows; trigger _measureAndSetSize via visualViewport resize
+                expect(vvListeners.resize?.length).toBe(1);
+                el.clientHeight = 450;
+                globalThis.window.visualViewport.dispatchEvent('resize');
+
+                // 450 / max(18, 25) = 18 rows (not 450 / 18 = 25 rows)
+                expect(term.rows).toBe(18);
+                expect(term.cols).toBe(80);
+
+                term.destroy();
+                expect(vvListeners.resize.length).toBe(0);
+            } finally {
+                globalThis.document.createElement = origCreate;
+                delete globalThis.window.visualViewport;
+            }
         });
 
         it('propagates resize to InteractiveCommand stdout and calls onResize directly and via ScriptCommand', async () => {

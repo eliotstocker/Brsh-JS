@@ -51,10 +51,22 @@
     cursor: pointer;
 }
 
+.terminal,
+.terminal__list,
+.terminal__line {
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+}
+
 .terminal__line {
     white-space: pre;
     overflow: hidden;
     min-height: 1.15em;
+    line-height: 1.15em;
+}
+
+.terminal__row {
+    height: 1.15em;
     line-height: 1.15em;
 }
 
