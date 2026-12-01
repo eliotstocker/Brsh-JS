@@ -376,6 +376,105 @@ describe('Mouse Tracking & Scrollback Support', () => {
         term.sendKey('a');
         expect(term.screen.viewportOffset).toBe(0);
     });
+
+    it('subtracts CSS padding on container element when computing mouse coordinates', () => {
+        const el = document.createElement('div');
+        el.getBoundingClientRect = () => ({ left: 100, top: 50, width: 800, height: 480 });
+        globalThis.window.getComputedStyle = () => ({
+            paddingLeft: '38px',
+            paddingTop: '20px'
+        });
+        const origCreate = globalThis.document.createElement;
+        globalThis.document.createElement = (tag) => {
+            const node = origCreate(tag);
+            if (tag === 'span') {
+                node.getBoundingClientRect = () => ({ left: 0, top: 0, width: 10, height: 20 });
+            }
+            return node;
+        };
+
+        try {
+            const paddedTerm = new Terminal({
+                el,
+                Shell: false,
+                cols: 80,
+                rows: 24
+            });
+            const events = [];
+            paddedTerm.onData(d => events.push(d));
+            paddedTerm.write('\x1b[?1000h\x1b[?1006h');
+
+            // clientX = 100 (box.left) + 38 (padLeft) + 25 (2.5 cells) => col 3
+            // clientY = 50 (box.top) + 20 (padTop) + 45 (2.25 cells) => row 3
+            el.dispatchEvent('mousedown', { button: 0, clientX: 163, clientY: 115 });
+            el.dispatchEvent('mouseup', { button: 0, clientX: 163, clientY: 115 });
+
+            expect(events).toEqual([
+                '\x1b[<0;3;3M',
+                '\x1b[<0;3;3m'
+            ]);
+            paddedTerm.destroy();
+        } finally {
+            globalThis.document.createElement = origCreate;
+            delete globalThis.window.getComputedStyle;
+        }
+    });
+
+    it('preserves SGR mouse sequences in parseVtKeys and delivers them to InteractiveCommand.onInput', async () => {
+        const { parseVtKeys } = require('../lib/TtyStream.js');
+        expect(parseVtKeys('\x1b[<0;12;5M\x1b[<0;12;5ma\x1b[<64;10;3M')).toEqual([
+            '\x1b[<0;12;5M',
+            '\x1b[<0;12;5m',
+            'a',
+            '\x1b[<64;10;3M'
+        ]);
+
+        const receivedInputs = [];
+        class MouseTui extends Shell.InteractiveCommand {
+            static get name() { return 'mousetui'; }
+            run() {
+                this.stdout.write('\x1b[?1000h\x1b[?1006h');
+                return new Promise((resolve) => {
+                    this._done = resolve;
+                });
+            }
+            onInput(key) {
+                receivedInputs.push(key);
+                if (key === 'q' && this._done) {
+                    this._done();
+                }
+            }
+        }
+
+        const mouseShell = new Shell({ filesystem: { root: {} }, cwd: '/root', hostname: 'brsh' });
+        const ready = waitForReady(mouseShell);
+        const mouseTerm = new Terminal({
+            el: document.createElement('div'),
+            cli: mouseShell,
+            cols: 80,
+            rows: 24
+        });
+        await ready;
+
+        mouseShell.context.setCommand(MouseTui);
+        const done = waitForReady(mouseShell);
+        mouseShell.onCommand('mousetui');
+        await new Promise(r => setTimeout(r, 30));
+
+        mouseTerm.sendMouse('mousedown', { button: 0, col: 12, row: 5 });
+        mouseTerm.sendMouse('mouseup', { button: 0, col: 12, row: 5 });
+        mouseTerm.sendMouse('wheel', { col: 10, row: 3, deltaY: -100 });
+        mouseTerm.sendKey('q');
+        await done;
+
+        expect(receivedInputs).toEqual([
+            '\x1b[<0;12;5M',
+            '\x1b[<0;12;5m',
+            '\x1b[<64;10;3M',
+            'q'
+        ]);
+        mouseTerm.destroy();
+    });
 });
 
 describe('brsh Shell Integration, Line Editing, and Full-Screen Apps', () => {
