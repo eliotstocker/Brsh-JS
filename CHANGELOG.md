@@ -1,3 +1,10 @@
+## [3.11.3](https://github.com/eliotstocker/Brsh-JS/compare/v3.11.2...v3.11.3) (2026-12-01)
+
+
+### Bug Fixes
+
+* account for container padding in mouse coordinates and preserve SGR mouse sequences ([cd03479](https://github.com/eliotstocker/Brsh-JS/commit/cd034791c13cff5296cc0f450fa56d2676cb1603))
+
 ## [3.11.2](https://github.com/eliotstocker/Brsh-JS/compare/v3.11.1...v3.11.2) (2026-12-01)
 
 
