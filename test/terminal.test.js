@@ -302,6 +302,34 @@ describe('HTTP / URL Auto-Linking and OSC 8 Hyperlinks', () => {
         expect(html).toContain('<a href="https://vibestac.kr" target="_blank" rel="noopener noreferrer" class="terminal__link">VibeStack</a>');
         expect(html).not.toContain('javascript:alert');
     });
+
+    it('excludes Unicode box-drawing characters from auto-detected URLs', () => {
+        term.writeln('│https://github.com/user/repo│');
+        const html = term.renderer._rowElements[0].innerHTML;
+        expect(html).toContain('<a href="https://github.com/user/repo" target="_blank" rel="noopener noreferrer" class="terminal__link">https://github.com/user/repo</a>│');
+        expect(html).not.toContain('repo│</a>');
+    });
+
+    it('does not override explicit OSC 8 cell.link with AUTO_URL_REGEX', () => {
+        term.writeln('\x1b]8;;https://explicit.example\x07https://text.example\x1b]8;;\x07/extra');
+        const html = term.renderer._rowElements[0].innerHTML;
+        expect(html).toContain('<a href="https://explicit.example" target="_blank" rel="noopener noreferrer" class="terminal__link">https://text.example</a>/extra');
+    });
+
+    it('clears SGR flags and unclosed OSC 8 links on eraseInDisplay (\\x1b[2J)', () => {
+        // Leave underline and OSC-8 link open, then clear screen
+        term.write('\x1b[4m\x1b]8;;https://leaked.example\x07linktext');
+        term.write('\x1b[2J\x1b[Hfresh');
+
+        const row0 = term.screen.grid[0];
+        // Cleared trailing cells must not inherit underline or link
+        expect(row0[10].flags).toBe(0);
+        expect(row0[10].link).toBeNull();
+        // Subsequent text after \x1b[2J must not inherit the unclosed OSC-8 link
+        expect(row0[0].ch).toBe('f');
+        expect(row0[0].link).toBeNull();
+        expect(term.screen.curLink).toBeNull();
+    });
 });
 
 describe('Mouse Tracking & Scrollback Support', () => {
@@ -1286,6 +1314,109 @@ describe('Output Typing Animation Suppression', () => {
             await replDone;
             expect(replShell.lastCode).toBe(0);
             term.destroy();
+        });
+
+        it('keeps white-space: pre and overflow: hidden on .terminal--wrap .terminal__row in CSS', () => {
+            const cssPath = path.resolve(import.meta.dirname, '../styles/terminal.css');
+            const css = fs.readFileSync(cssPath, 'utf8');
+            expect(css).toMatch(/\.terminal--wrap\s+\.terminal__line:not\(\.terminal__row\)/);
+            expect(css).toMatch(/\.terminal--wrap\s+\.terminal__row\s*\{[^}]*white-space:\s*pre;[^}]*overflow:\s*hidden;/);
+        });
+
+        it('propagates resize to InteractiveCommand stdout and calls onResize directly and via ScriptCommand', async () => {
+            const prevGlobalShell = globalThis.shell;
+            globalThis.shell = Shell;
+            const resizeEvents = [];
+            let activeCmd = null;
+
+            class ResizeTui extends Shell.InteractiveCommand {
+                static get name() { return 'resizetui'; }
+                run() {
+                    activeCmd = this;
+                    return new Promise((resolve) => {
+                        this._done = resolve;
+                    });
+                }
+                onInput(key) {
+                    if (key === 'q' && this._done) {
+                        this._done();
+                    }
+                }
+                onResize(cols, rows) {
+                    resizeEvents.push({
+                        cols,
+                        rows,
+                        stdoutCols: this.stdout.columns,
+                        stdoutRows: this.stdout.rows,
+                        size: this.terminalSize
+                    });
+                }
+            }
+
+            const tuiShell = new Shell({
+                filesystem: {
+                    root: {},
+                    bin: {
+                        'tui-wrapper': '#!/bin/brsh\nresizetui\n'
+                    }
+                },
+                permissions: {
+                    '/bin/tui-wrapper': 0o755
+                },
+                cwd: '/root',
+                hostname: 'brsh'
+            });
+            const ready = waitForReady(tuiShell);
+            const term = new Terminal({
+                el: document.createElement('div'),
+                cli: tuiShell,
+                cols: 80,
+                rows: 24
+            });
+            await ready;
+
+            tuiShell.context.setCommand(ResizeTui);
+
+            // 1. Direct InteractiveCommand invocation
+            const directDone = waitForReady(tuiShell);
+            tuiShell.onCommand('resizetui');
+            await new Promise(r => setTimeout(r, 30));
+            expect(activeCmd).not.toBeNull();
+
+            term.resize(100, 35);
+            expect(resizeEvents).toEqual([{
+                cols: 100,
+                rows: 35,
+                stdoutCols: 100,
+                stdoutRows: 35,
+                size: { cols: 100, rows: 35 }
+            }]);
+
+            term.sendKey('q');
+            await directDone;
+
+            // 2. InteractiveCommand invoked via #!/bin/brsh ScriptCommand wrapper
+            resizeEvents.length = 0;
+            activeCmd = null;
+            const scriptDone = waitForReady(tuiShell);
+            tuiShell.onCommand('/bin/tui-wrapper');
+            await new Promise(r => setTimeout(r, 30));
+            expect(activeCmd).not.toBeNull();
+
+            term.resize(120, 42);
+            expect(resizeEvents).toEqual([{
+                cols: 120,
+                rows: 42,
+                stdoutCols: 120,
+                stdoutRows: 42,
+                size: { cols: 120, rows: 42 }
+            }]);
+
+            term.sendKey('q');
+            await scriptDone;
+            term.destroy();
+            if (prevGlobalShell === undefined) delete globalThis.shell;
+            else globalThis.shell = prevGlobalShell;
         });
     });
 });

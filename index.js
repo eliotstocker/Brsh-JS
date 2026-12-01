@@ -296,9 +296,19 @@ class Shell extends EventEmitter {
         this.stdout.resize(cols, rows);
         this.stderr.resize(cols, rows);
         if (this.runningCommand) {
-            if (this.runningCommand.stdinStream) this.runningCommand.stdinStream.resize(cols, rows);
-            if (this.runningCommand.stdout) this.runningCommand.stdout.resize(cols, rows);
-            if (this.runningCommand.stderr) this.runningCommand.stderr.resize(cols, rows);
+            const cmd = this.runningCommand;
+            if (cmd.stdinStream) cmd.stdinStream.resize(cols, rows);
+            if (cmd.stdout) cmd.stdout.resize(cols, rows);
+            if (cmd.stderr) cmd.stderr.resize(cols, rows);
+            if (typeof cmd.onResize === 'function') {
+                cmd.onResize(cols, rows);
+            }
+            if (cmd.sandbox && cmd.sandbox !== this && typeof cmd.sandbox.setTerminalSize === 'function') {
+                const sSize = cmd.sandbox._terminalSize;
+                if (!sSize || sSize.cols !== cols || sSize.rows !== rows) {
+                    cmd.sandbox.setTerminalSize(cols, rows);
+                }
+            }
         }
         this.emit('resize', { cols, rows });
     }

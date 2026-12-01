@@ -58,10 +58,15 @@
     line-height: 1.15em;
 }
 
-.terminal--wrap .terminal__line,
-.terminal--wrap li {
+.terminal--wrap .terminal__line:not(.terminal__row),
+.terminal--wrap li:not(.terminal__row) {
     white-space: pre-wrap;
     overflow: visible;
+}
+
+.terminal--wrap .terminal__row {
+    white-space: pre;
+    overflow: hidden;
 }
 
 @keyframes blink {
