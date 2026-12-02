@@ -1042,10 +1042,13 @@ describe('Output Typing Animation Suppression', () => {
             expect(input.style.position).toBe('fixed');
             expect(input.style.top).toBe('0');
             expect(input.style.left).toBe('0');
-            expect(input.style.width).toBe('0');
-            expect(input.style.height).toBe('0');
+            expect(input.style.width).toBe('1px');
+            expect(input.style.height).toBe('1px');
             expect(input.style.opacity).toBe('0');
+            expect(input.style.fontSize).toBe('16px');
             expect(input.style.pointerEvents).toBe('none');
+            expect(input.style.border).toBe('0');
+            expect(input.style.padding).toBe('0');
             expect(input.style.zIndex).toBe('-1');
             expect(input['aria-hidden']).toBe('true');
             expect(input.tabindex).toBe('-1');
@@ -1478,6 +1481,140 @@ describe('Output Typing Animation Suppression', () => {
             } finally {
                 globalThis.document.createElement = origCreate;
                 delete globalThis.window.visualViewport;
+            }
+        });
+
+        it('clamps available height using window.visualViewport.height when software keyboard opens', () => {
+            const vvListeners = {};
+            globalThis.window.visualViewport = {
+                height: 600,
+                addEventListener(ev, fn) {
+                    if (!vvListeners[ev]) vvListeners[ev] = [];
+                    vvListeners[ev].push(fn);
+                },
+                removeEventListener(ev, fn) {
+                    const list = vvListeners[ev];
+                    if (!list) return;
+                    const idx = list.indexOf(fn);
+                    if (idx !== -1) list.splice(idx, 1);
+                },
+                dispatchEvent(ev) {
+                    for (const fn of vvListeners[ev] || []) fn();
+                }
+            };
+
+            const el = document.createElement('div');
+            el.clientWidth = 800;
+            el.clientHeight = 600;
+            el.getBoundingClientRect = () => ({ left: 0, top: 40, width: 800, height: 600 });
+
+            const origCreate = globalThis.document.createElement;
+            globalThis.document.createElement = (tag) => {
+                const node = origCreate(tag);
+                if (tag === 'span' || tag === 'li') {
+                    node.getBoundingClientRect = () => ({ left: 0, top: 0, width: 10, height: 20 });
+                }
+                return node;
+            };
+
+            try {
+                const term = new Terminal({ el, Shell: false });
+                // 600 - 40 = 560 => 560 / 20 = 28 rows
+                expect(term.rows).toBe(28);
+
+                // Software keyboard shrinks visualViewport.height to 300 while el.clientHeight stays 600
+                globalThis.window.visualViewport.height = 300;
+                globalThis.window.visualViewport.dispatchEvent('resize');
+                // (300 - 40) / 20 = 13 rows
+                expect(term.rows).toBe(13);
+
+                term.destroy();
+            } finally {
+                globalThis.document.createElement = origCreate;
+                delete globalThis.window.visualViewport;
+            }
+        });
+
+        it('emulates touch-to-scroll for primary scrollback, alt-screen, and mouse tracking', () => {
+            const el = document.createElement('div');
+            el.getBoundingClientRect = () => ({ left: 0, top: 0, width: 800, height: 200 });
+            const origCreate = globalThis.document.createElement;
+            globalThis.document.createElement = (tag) => {
+                const node = origCreate(tag);
+                if (tag === 'span' || tag === 'li') {
+                    node.getBoundingClientRect = () => ({ left: 0, top: 0, width: 10, height: 20 });
+                }
+                return node;
+            };
+
+            try {
+                const term = new Terminal({ el, Shell: false, cols: 80, rows: 10 });
+                for (let i = 1; i <= 20; i++) {
+                    term.writeln(`Line ${i}`);
+                }
+                expect(term.screen.viewportOffset).toBe(0);
+
+                // Small tap movement (<= 8px) must not scroll or preventDefault
+                let prevented = false;
+                el.dispatchEvent('touchstart', { touches: [{ clientX: 50, clientY: 100 }] });
+                el.dispatchEvent('touchmove', {
+                    touches: [{ clientX: 50, clientY: 105 }],
+                    preventDefault() { prevented = true; }
+                });
+                el.dispatchEvent('touchend', { touches: [] });
+                expect(prevented).toBe(false);
+                expect(term.screen.viewportOffset).toBe(0);
+
+                // Swipe finger down (dy > 0) scrolls primary scrollback UP
+                el.dispatchEvent('touchstart', { touches: [{ clientX: 50, clientY: 100 }] });
+                el.dispatchEvent('touchmove', {
+                    touches: [{ clientX: 50, clientY: 110 }],
+                    preventDefault() { prevented = true; }
+                });
+                expect(prevented).toBe(true);
+                el.dispatchEvent('touchmove', {
+                    touches: [{ clientX: 50, clientY: 150 }],
+                    preventDefault() { prevented = true; }
+                });
+                el.dispatchEvent('touchend', { touches: [] });
+                expect(term.screen.viewportOffset).toBe(2);
+
+                // Swipe finger up (dy < 0) scrolls primary scrollback DOWN
+                el.dispatchEvent('touchstart', { touches: [{ clientX: 50, clientY: 150 }] });
+                el.dispatchEvent('touchmove', {
+                    touches: [{ clientX: 50, clientY: 140 }],
+                    preventDefault() {}
+                });
+                el.dispatchEvent('touchmove', {
+                    touches: [{ clientX: 50, clientY: 120 }],
+                    preventDefault() {}
+                });
+                el.dispatchEvent('touchend', { touches: [] });
+                expect(term.screen.viewportOffset).toBe(1);
+
+                // Alt-screen without mouse tracking sends ArrowUp / ArrowDown
+                const keys = [];
+                term.onData(d => keys.push(d));
+                term.write('\x1b[?1049h');
+                el.dispatchEvent('touchstart', { touches: [{ clientX: 25, clientY: 100 }] });
+                el.dispatchEvent('touchmove', { touches: [{ clientX: 25, clientY: 90 }], preventDefault() {} });
+                el.dispatchEvent('touchmove', { touches: [{ clientX: 25, clientY: 70 }], preventDefault() {} });
+                el.dispatchEvent('touchend', { touches: [] });
+                expect(keys).toEqual(['\x1b[B']);
+
+                // With SGR mouse tracking enabled, sends SGR wheel event at touch cell coords
+                keys.length = 0;
+                term.write('\x1b[?1000h\x1b[?1006h');
+                el.dispatchEvent('touchstart', { touches: [{ clientX: 25, clientY: 50 }] });
+                el.dispatchEvent('touchmove', { touches: [{ clientX: 25, clientY: 60 }], preventDefault() {} });
+                el.dispatchEvent('touchmove', { touches: [{ clientX: 25, clientY: 80 }], preventDefault() {} });
+                el.dispatchEvent('touchend', { touches: [] });
+                // clientX=25 => col 3; clientY=80 => row 5; finger down => wheel up (64)
+                expect(keys).toEqual(['\x1b[<64;3;5M']);
+
+                term.destroy();
+            } finally {
+                globalThis.document.createElement = origCreate;
             }
         });
 
