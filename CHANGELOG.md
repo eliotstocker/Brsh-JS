@@ -1,3 +1,10 @@
+## [3.11.5](https://github.com/eliotstocker/Brsh-JS/compare/v3.11.4...v3.11.5) (2026-12-02)
+
+
+### Bug Fixes
+
+* add mobile touch-to-scroll and software keyboard visualViewport handling ([63c1f3e](https://github.com/eliotstocker/Brsh-JS/commit/63c1f3e8befe762ab4c8c4ef6cb2d80d1abe35b1))
+
 ## [3.11.4](https://github.com/eliotstocker/Brsh-JS/compare/v3.11.3...v3.11.4) (2026-12-01)
 
 
