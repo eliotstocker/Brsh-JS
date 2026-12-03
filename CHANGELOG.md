@@ -1,3 +1,10 @@
+## [3.11.7](https://github.com/eliotstocker/Brsh-JS/compare/v3.11.6...v3.11.7) (2026-12-03)
+
+
+### Bug Fixes
+
+* detect nested link elements and add Terminal linkClickMode option ([0beaeb6](https://github.com/eliotstocker/Brsh-JS/commit/0beaeb60faa4fbf1cfd46e05156672801eda7828))
+
 ## [3.11.6](https://github.com/eliotstocker/Brsh-JS/compare/v3.11.5...v3.11.6) (2026-12-03)
 
 
