@@ -38,7 +38,7 @@ shell.context.setCommand(GreetCommand);
 | Property / Method | Description |
 | --- | --- |
 | `this.arguments` | `Array<String>` of parsed command-line arguments |
-| `this.context` | Read-only shell context (`getVar(name)`, `getAlias(name)`, `getCommand(name)`) |
+| `this.context` | Read-only shell context (`getVar(name)`, `getAlias(name)`, `getCommand(name)`, `runCommand(name, args, opts)`) |
 | `this.fs` | Sandboxed filesystem instance (only populated when `get requiresFilesystem() { return true; }`) |
 | `this.stdin` | Piped input string when invoked in a pipeline (`cmd1 \| mycmd`), or `this.stdinStream` (`TtyStream`) |
 | `this.stdout` / `this.stderr` | `TtyStream` instances (`columns`, `rows`, `write(chunk)`) |

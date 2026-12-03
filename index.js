@@ -56,6 +56,8 @@ class Shell extends EventEmitter {
         this.context = new Context(Object.assign({}, options, {
             clearFn: this.clear.bind(this),
             destroyFn: this.destroy.bind(this),
+            runCommandFn: this.runCommand.bind(this),
+            getCommandFn: this.getCommand.bind(this),
             onFsChange: typeof onFsChange === 'function' ? onFsChange : null
         }));
 
@@ -63,6 +65,7 @@ class Shell extends EventEmitter {
             getVar:     (v) => this.context.getVar(v),
             getAlias:   (a) => this.context.getAlias(a),
             getCommand: (c) => this.context.getCommand(c),
+            runCommand: (name, args = [], opts = {}) => this.context.runCommand(name, args, opts),
         });
 
         this.context.setVar('PATH', path);
@@ -709,34 +712,12 @@ class Shell extends EventEmitter {
             });
         }
 
-        let Cmd;
+        let instance;
         try {
-            Cmd = this._parseCommand(
-                (bin.startsWith('/') || bin.startsWith('./')) ? bin : bin.toLowerCase()
-            );
+            instance = this._instantiateCommand(bin, args);
         } catch(e) {
             this._handleCommandError(e.message, stderrDest, negate);
             return;
-        }
-
-        const isCommandClass = (C) => typeof C === 'function' && typeof C.prototype.run === 'function' && typeof C.prototype.runCommand === 'function';
-        let instance;
-        if(Cmd.prototype instanceof LocalCommand || new Cmd() instanceof ScriptCommand) {
-            instance = new Cmd(args, this.context);
-        } else if(isCommandClass(Cmd)) {
-            instance = new Cmd(args, this._readonlyContext);
-        } else {
-            this._handleCommandError(`${bin}: Command not found`, stderrDest, negate);
-            return;
-        }
-
-        //$0 inside a script is the name it was run as. sourced scripts keep the caller's
-        if(instance instanceof ScriptCommand && !instance.source) {
-            instance.scriptName = bin;
-        }
-
-        if(instance.requiresFilesystem) {
-            instance.fs = this.context.fs.sandbox();
         }
 
         if (this._stdin !== undefined) {
@@ -763,22 +744,7 @@ class Shell extends EventEmitter {
         };
 
         this.runningCommand = instance;
-        const liveCols = (this.stdout && this.stdout.columns) || (this.stdinStream && this.stdinStream.columns);
-        const liveRows = (this.stdout && this.stdout.rows) || (this.stdinStream && this.stdinStream.rows);
-        if (liveCols && liveRows) {
-            if (instance.stdinStream) {
-                instance.stdinStream.columns = liveCols;
-                instance.stdinStream.rows = liveRows;
-            }
-            if (instance.stdout) {
-                instance.stdout.columns = liveCols;
-                instance.stdout.rows = liveRows;
-            }
-            if (instance.stderr) {
-                instance.stderr.columns = liveCols;
-                instance.stderr.rows = liveRows;
-            }
-        }
+        this._syncCommandDimensions(instance);
         if(this.runningCommand.on) {
             this.runningCommand.on('flush', lines => {
                 lines.forEach(routeLine);
@@ -1443,6 +1409,196 @@ class Shell extends EventEmitter {
         return null;
     }
 
+    _syncCommandDimensions(instance) {
+        const liveCols = (this.stdout && this.stdout.columns) || (this.stdinStream && this.stdinStream.columns);
+        const liveRows = (this.stdout && this.stdout.rows) || (this.stdinStream && this.stdinStream.rows);
+        if (liveCols && liveRows) {
+            if (instance.stdinStream) {
+                instance.stdinStream.columns = liveCols;
+                instance.stdinStream.rows = liveRows;
+            }
+            if (instance.stdout) {
+                instance.stdout.columns = liveCols;
+                instance.stdout.rows = liveRows;
+            }
+            if (instance.stderr) {
+                instance.stderr.columns = liveCols;
+                instance.stderr.rows = liveRows;
+            }
+        }
+    }
+
+    getCommand(name) {
+        if (typeof name !== 'string' || !name.trim()) return null;
+        const lookupName = name.includes('/') ? name : name.toLowerCase();
+        try {
+            return this._parseCommand(lookupName);
+        } catch (e) {
+            if (e && typeof e.message === 'string' && (
+                e.message.endsWith(': Command not found') ||
+                e.message.endsWith(': No such file or directory')
+            )) {
+                return null;
+            }
+            throw e;
+        }
+    }
+
+    _instantiateCommand(bin, args = []) {
+        const Cmd = this.getCommand(bin);
+        if (!Cmd) {
+            throw new Error(`${bin}: Command not found`);
+        }
+
+        const isCommandClass = (C) => typeof C === 'function' && typeof C.prototype.run === 'function' && typeof C.prototype.runCommand === 'function';
+        let instance;
+        if (Cmd.prototype instanceof LocalCommand || new Cmd() instanceof ScriptCommand) {
+            instance = new Cmd(args, this.context);
+        } else if (isCommandClass(Cmd)) {
+            instance = new Cmd(args, this._readonlyContext);
+        } else {
+            throw new Error(`${bin}: Command not found`);
+        }
+
+        //$0 inside a script is the name it was run as. sourced scripts keep the caller's
+        if (instance instanceof ScriptCommand && !instance.source) {
+            instance.scriptName = bin;
+        }
+
+        if (instance.requiresFilesystem) {
+            instance.fs = this.context.fs.sandbox();
+        }
+
+        return instance;
+    }
+
+    async runCommand(name, args = [], opts = {}) {
+        if (typeof name !== 'string' || !name.trim()) {
+            return { stdout: '', stderr: 'Invalid command name', exitCode: 1 };
+        }
+        const normalizedArgs = Array.isArray(args) ? args.map(String) : [];
+        const options = opts && typeof opts === 'object' ? opts : {};
+
+        let instance;
+        try {
+            instance = this._instantiateCommand(name, normalizedArgs);
+        } catch (e) {
+            return {
+                stdout: '',
+                stderr: (e && e.message) ? e.message : String(e),
+                exitCode: 127
+            };
+        }
+
+        if (options.stdin !== undefined) {
+            instance.stdin = options.stdin;
+        }
+
+        this._syncCommandDimensions(instance);
+
+        const inherit = options.stdio === 'inherit' || options.inherit === true;
+        const onStdout = typeof options.onStdout === 'function' ? options.onStdout : null;
+        const onStderr = typeof options.onStderr === 'function' ? options.onStderr : null;
+
+        let stdout = '';
+        let stderr = '';
+        let outNeedsNewline = false;
+        let errNeedsNewline = false;
+
+        const appendLine = (isErr, line) => {
+            const text = String(line ?? '');
+            if (isErr) {
+                stderr += (errNeedsNewline ? '\n' : '') + text;
+                errNeedsNewline = true;
+            } else {
+                stdout += (outNeedsNewline ? '\n' : '') + text;
+                outNeedsNewline = true;
+            }
+        };
+
+        const appendChunk = (isErr, chunk) => {
+            const text = String(chunk ?? '');
+            if (isErr) {
+                stderr += text;
+                errNeedsNewline = text.length > 0 && !text.endsWith('\n');
+            } else {
+                stdout += text;
+                outNeedsNewline = text.length > 0 && !text.endsWith('\n');
+            }
+        };
+
+        if (instance.on) {
+            instance.on('flush', lines => {
+                lines.forEach(({ type, string }) => {
+                    if (inherit) {
+                        this.emit(type === 'out' ? 'stdOut' : 'stdErr', string);
+                    } else {
+                        appendLine(type !== 'out', string);
+                        if (type === 'out' && onStdout) onStdout(String(string ?? '') + '\n');
+                        if (type !== 'out' && onStderr) onStderr(String(string ?? '') + '\n');
+                    }
+                });
+            });
+
+            instance.on('stdout', chunk => {
+                if (inherit) {
+                    this.stdout.write(chunk);
+                    this.emit('stdOutRaw', chunk);
+                } else {
+                    appendChunk(false, chunk);
+                    if (onStdout) onStdout(String(chunk ?? ''));
+                }
+            });
+
+            instance.on('stderr', chunk => {
+                if (inherit) {
+                    this.stderr.write(chunk);
+                } else {
+                    appendChunk(true, chunk);
+                    if (onStderr) onStderr(String(chunk ?? ''));
+                }
+            });
+
+            if (inherit) {
+                instance.on('token', token => {
+                    this.emit('token', token);
+                });
+            }
+        }
+
+        const prevRunning = this.runningCommand;
+        if (inherit) {
+            this.runningCommand = instance;
+            if (instance.interactive) {
+                this.emit('interactive');
+            }
+        }
+
+        try {
+            const result = await instance.runCommand();
+            const stdOutput = result.getStdOutput();
+            stdOutput.forEach(({ type, string }) => {
+                if (inherit) {
+                    this.emit(type === 'out' ? 'stdOut' : 'stdErr', string);
+                } else {
+                    appendLine(type !== 'out', string);
+                    if (type === 'out' && onStdout) onStdout(String(string ?? '') + '\n');
+                    if (type !== 'out' && onStderr) onStderr(String(string ?? '') + '\n');
+                }
+            });
+
+            return {
+                stdout,
+                stderr,
+                exitCode: result.getExitCode()
+            };
+        } finally {
+            if (inherit) {
+                this.runningCommand = prevRunning;
+            }
+        }
+    }
+
     _parseCommand(command) {
         if (command.startsWith('./') || command.startsWith('/') || command.startsWith('../') || command.includes('/')) {
             const absPath = this._findExecutablePath(this.context.fs.absolutePath(command));
@@ -1463,9 +1619,9 @@ class Shell extends EventEmitter {
         }
 
         // 1. Built-in registered commands take precedence (mkdir, echo, cat, etc.)
-        const builtin = this.context.getCommand(command)
-            || (!command.endsWith('.wasm') && this.context.getCommand(`${command}.wasm`))
-            || (!command.endsWith('.js') && this.context.getCommand(`${command}.js`));
+        const builtin = this.context._getRawCommand(command)
+            || (!command.endsWith('.wasm') && this.context._getRawCommand(`${command}.wasm`))
+            || (!command.endsWith('.js') && this.context._getRawCommand(`${command}.js`));
 
         if (JsCommand.isCommandClass(builtin)) {
             return builtin;

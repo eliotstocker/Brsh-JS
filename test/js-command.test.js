@@ -123,3 +123,136 @@ describe('JsCommand (lib/JsCommand.js)', () => {
         expect(fs.realpath('/bin/tool-alias')).toBe('/usr/lib/pkg/tool.js');
     });
 });
+
+describe('context.runCommand (uniform command invocation)', async () => {
+    const { createShell, run } = await import('./helpers.js');
+
+    it('invokes a built-in command from inside another JS command', async () => {
+        const shell = await createShell();
+
+        class CallerCmd extends LocalCommand {
+            static get name() { return 'caller'; }
+            get name() { return 'caller'; }
+            async run() {
+                const echoRes = await this.context.runCommand('echo', ['hello', 'world']);
+                const catRes = await this.context.runCommand('cat', [], { stdin: 'piped-data' });
+                this.stdOut = `echo:${echoRes.exitCode}:${echoRes.stdout}`;
+                this.stdOut = `cat:${catRes.exitCode}:${catRes.stdout}`;
+            }
+        }
+        shell.context.setCommand(CallerCmd);
+
+        const { output, exitCode } = await run(shell, 'caller');
+        expect(exitCode).toBe(0);
+        expect(output).toContain('echo:0:hello world');
+        expect(output).toContain('cat:0:piped-data');
+    });
+
+    it('invokes a /bin/*.js filesystem command from inside another JS command', async () => {
+        const helperSource = `
+            const Shell = globalThis.Shell;
+            module.exports = class HelperCmd extends Shell.Command {
+                static get name() { return 'helper'; }
+                get name() { return 'helper'; }
+                async run() {
+                    this.stdOut = 'helper:' + this.arguments.join(',');
+                    this.stdErr = 'helper-warn';
+                    this.exitCode = 42;
+                }
+            };
+        `;
+        const callerSource = `
+            const Shell = globalThis.Shell;
+            module.exports = class MdLikeCmd extends Shell.Command {
+                static get name() { return 'mdlike'; }
+                get name() { return 'mdlike'; }
+                async run() {
+                    const res = await this.context.runCommand('helper', ['a', 'b']);
+                    this.stdOut = JSON.stringify(res);
+                }
+            };
+        `;
+
+        const shell = await createShell({
+            filesystem: {
+                bin: {
+                    'helper.js': helperSource,
+                    'mdlike.js': callerSource
+                }
+            },
+            permissions: {
+                '/bin/helper.js': 0o755,
+                '/bin/mdlike.js': 0o755
+            }
+        });
+
+        // Verify context.getCommand(name) resolves /bin/*.js to a runnable Command class (and returns null when missing)
+        const HelperCmd = shell.context.getCommand('helper');
+        expect(typeof HelperCmd).toBe('function');
+        expect(HelperCmd.name).toBe('helper');
+        expect(shell.context.getCommand('nonexistent')).toBeNull();
+
+        const { output, exitCode } = await run(shell, 'mdlike');
+        expect(exitCode).toBe(0);
+        const parsed = JSON.parse(output.join('\n').trim());
+        expect(parsed).toEqual({
+            stdout: 'helper:a,b',
+            stderr: 'helper-warn',
+            exitCode: 42
+        });
+    });
+
+    it('invokes a shell script from inside a JS command', async () => {
+        const shell = await createShell({
+            filesystem: {
+                bin: {
+                    'greet.sh': '#!/bin/sh\necho "hi $1"'
+                }
+            },
+            permissions: {
+                '/bin/greet.sh': 0o755
+            }
+        });
+
+        class ScriptCaller extends LocalCommand {
+            static get name() { return 'scriptcaller'; }
+            get name() { return 'scriptcaller'; }
+            async run() {
+                const res = await this.context.runCommand('greet.sh', ['alice']);
+                this.stdOut = `${res.exitCode}:${res.stdout}`;
+            }
+        }
+        shell.context.setCommand(ScriptCaller);
+
+        const { output, exitCode } = await run(shell, 'scriptcaller');
+        expect(exitCode).toBe(0);
+        expect(output.join('\n').trim()).toBe('0:hi alice');
+    });
+
+    it('returns exitCode 127 and stderr when command is not found', async () => {
+        const shell = await createShell();
+        const res = await shell.context.runCommand('doesnotexist', []);
+        expect(res.exitCode).toBe(127);
+        expect(res.stdout).toBe('');
+        expect(res.stderr).toContain('Command not found');
+    });
+
+    it('supports stdio: inherit to stream directly to the parent shell', async () => {
+        const shell = await createShell();
+
+        class InheritCaller extends LocalCommand {
+            static get name() { return 'inheritcaller'; }
+            get name() { return 'inheritcaller'; }
+            async run() {
+                const res = await this.context.runCommand('echo', ['streamed'], { stdio: 'inherit' });
+                this.stdOut = `done:${res.exitCode}`;
+            }
+        }
+        shell.context.setCommand(InheritCaller);
+
+        const { output, exitCode } = await run(shell, 'inheritcaller');
+        expect(exitCode).toBe(0);
+        expect(output).toContain('streamed');
+        expect(output).toContain('done:0');
+    });
+});
