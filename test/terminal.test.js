@@ -52,7 +52,16 @@ function createMockDom() {
                 for (const fn of fns) fn(payload);
             },
             getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 480 }),
-            querySelectorAll: () => []
+            querySelectorAll: () => [],
+            closest(selector) {
+                const targetTag = String(selector || '').toUpperCase();
+                let curr = el;
+                while (curr) {
+                    if (curr.tagName === targetTag) return curr;
+                    curr = curr.parentNode;
+                }
+                return null;
+            }
         };
         Object.defineProperty(el, 'innerHTML', {
             get() { return this._innerHTML; },
@@ -1712,6 +1721,92 @@ describe('Output Typing Animation Suppression', () => {
             term.destroy();
             if (prevGlobalShell === undefined) delete globalThis.shell;
             else globalThis.shell = prevGlobalShell;
+        });
+
+        it('detects nested <span> inside <a> links and respects linkClickMode ("ctrl" vs "always")', () => {
+            const createLinkTarget = () => {
+                const anchor = document.createElement('a');
+                anchor.className = 'terminal__link';
+                anchor.href = 'https://example.com';
+                const span = document.createElement('span');
+                span.textContent = 'https://example.com';
+                anchor.appendChild(span);
+                return { anchor, span };
+            };
+
+            // Invalid linkClickMode throws
+            expect(() => new Terminal({
+                el: document.createElement('div'),
+                Shell: false,
+                linkClickMode: 'invalid'
+            })).toThrow(/linkClickMode/);
+
+            // 1. Default mode ('ctrl'): plain click during mouse tracking forwards to TUI;
+            //    Ctrl/Meta+click on nested <span> bypasses TUI mouse tracking so the link opens
+            const elCtrl = document.createElement('div');
+            const termCtrl = new Terminal({ el: elCtrl, Shell: false, cols: 80, rows: 24 });
+            const ctrlEvents = [];
+            termCtrl.onData(d => ctrlEvents.push(d));
+            termCtrl.write('\x1b[?1000h\x1b[?1006h');
+
+            const { span: spanCtrl } = createLinkTarget();
+            let plainPrevented = false;
+            elCtrl.dispatchEvent('mousedown', {
+                button: 0,
+                clientX: 20,
+                clientY: 20,
+                target: spanCtrl,
+                preventDefault: () => { plainPrevented = true; }
+            });
+            expect(plainPrevented).toBe(true);
+            expect(ctrlEvents).toHaveLength(1);
+
+            let ctrlPrevented = false;
+            elCtrl.dispatchEvent('mousedown', {
+                button: 0,
+                clientX: 20,
+                clientY: 20,
+                ctrlKey: true,
+                target: spanCtrl,
+                preventDefault: () => { ctrlPrevented = true; }
+            });
+            expect(ctrlPrevented).toBe(false);
+            expect(ctrlEvents).toHaveLength(1);
+
+            // _onMobileInputClick should not steal focus when clicking nested <span> inside <a>
+            let focused = false;
+            if (termCtrl._mobileInputElement) {
+                termCtrl._mobileInputElement.focus = () => { focused = true; };
+            }
+            elCtrl.dispatchEvent('click', { target: spanCtrl });
+            expect(focused).toBe(false);
+            termCtrl.destroy();
+
+            // 2. 'always' mode: plain click on nested <span> during mouse tracking opens link without TUI mouse event
+            const elAlways = document.createElement('div');
+            const termAlways = new Terminal({
+                el: elAlways,
+                Shell: false,
+                cols: 80,
+                rows: 24,
+                linkClickMode: 'always'
+            });
+            const alwaysEvents = [];
+            termAlways.onData(d => alwaysEvents.push(d));
+            termAlways.write('\x1b[?1000h\x1b[?1006h');
+
+            const { span: spanAlways } = createLinkTarget();
+            let alwaysPrevented = false;
+            elAlways.dispatchEvent('mousedown', {
+                button: 0,
+                clientX: 20,
+                clientY: 20,
+                target: spanAlways,
+                preventDefault: () => { alwaysPrevented = true; }
+            });
+            expect(alwaysPrevented).toBe(false);
+            expect(alwaysEvents).toHaveLength(0);
+            termAlways.destroy();
         });
     });
 });
