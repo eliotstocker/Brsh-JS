@@ -1,3 +1,10 @@
+## [3.11.6](https://github.com/eliotstocker/Brsh-JS/compare/v3.11.5...v3.11.6) (2026-12-03)
+
+
+### Bug Fixes
+
+* resolve commands uniformly via context.getCommand and context.runCommand ([749b2bb](https://github.com/eliotstocker/Brsh-JS/commit/749b2bbae106c51bfbcdfccdfbd9e3b9110abec1))
+
 ## [3.11.5](https://github.com/eliotstocker/Brsh-JS/compare/v3.11.4...v3.11.5) (2026-12-02)
 
 
