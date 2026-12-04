@@ -120,6 +120,7 @@ class Shell extends EventEmitter {
         this._inProgressLine = false;
         this._fromLineEditor = false;
         this._lastPromptRowOffset = 0;
+        this._lastPromptEndRowOffset = 0;
         this._pendingCommands = [];
 
         if (!subshell) {
@@ -455,6 +456,8 @@ class Shell extends EventEmitter {
             this.stdout.write(`\r${this.getPrompt()} ${raw}\x1b[K\r\n`);
             this._lineBuffer = [];
             this._cursorPos = 0;
+            this._lastPromptRowOffset = 0;
+            this._lastPromptEndRowOffset = 0;
         }
         this._fromLineEditor = false;
 
@@ -876,6 +879,8 @@ class Shell extends EventEmitter {
 
     clear() {
         this.stdout.write('\x1b[2J\x1b[3J\x1b[H');
+        this._lastPromptRowOffset = 0;
+        this._lastPromptEndRowOffset = 0;
         this.emit('clear');
     }
 
@@ -918,6 +923,8 @@ class Shell extends EventEmitter {
                 }
                 this._working = false;
                 this._promptReady = true;
+                this._lastPromptRowOffset = 0;
+                this._lastPromptEndRowOffset = 0;
                 if (!this._historyLoaded) {
                     this._loadHistory();
                     this._historyLoaded = true;
@@ -961,12 +968,7 @@ class Shell extends EventEmitter {
         const text = this._lineBuffer.join('');
         const cols = (this._terminalSize && this._terminalSize.cols) || 80;
         const prevRowOffset = this._lastPromptRowOffset || 0;
-
-        let seq = '';
-        if (prevRowOffset > 0) {
-            seq += `\x1b[${prevRowOffset}A`;
-        }
-        seq += `\r\x1b[J${prompt}${text}`;
+        const prevEndRowOffset = this._lastPromptEndRowOffset || 0;
 
         const pos = Math.min(this._cursorPos, this._lineBuffer.length);
         const endPos = prompt.length + this._lineBuffer.length;
@@ -975,6 +977,16 @@ class Shell extends EventEmitter {
         const endRowOffset = Math.floor(endPos / cols);
         const targetRowOffset = Math.floor(targetPos / cols);
         const targetCol = targetPos % cols;
+
+        let seq = '';
+        if (prevRowOffset > 0) {
+            seq += `\x1b[${prevRowOffset}A`;
+        }
+        if (prevRowOffset === 0 && prevEndRowOffset === 0 && endRowOffset === 0) {
+            seq += `\r\x1b[K${prompt}${text}`;
+        } else {
+            seq += `\r\x1b[J${prompt}${text}`;
+        }
 
         if (endRowOffset > targetRowOffset) {
             seq += `\x1b[${endRowOffset - targetRowOffset}A\r`;
@@ -987,6 +999,7 @@ class Shell extends EventEmitter {
         }
 
         this._lastPromptRowOffset = targetRowOffset;
+        this._lastPromptEndRowOffset = endRowOffset;
         this.stdout.write(seq);
     }
 
@@ -1159,6 +1172,8 @@ class Shell extends EventEmitter {
                 this._cursorPos = 0;
                 this._historyPos = null;
                 this._savedInput = null;
+                this._lastPromptRowOffset = 0;
+                this._lastPromptEndRowOffset = 0;
                 this.stdout.write('\r\n');
 
                 if (typed.trim()) {
@@ -1172,7 +1187,6 @@ class Shell extends EventEmitter {
                 const command = [...(this._pendingLines || []), typed].join('\n');
                 if (isIncomplete(command)) {
                     this._pendingLines = command.split('\n');
-                    this._lastPromptRowOffset = 0;
                     this._redrawPromptLine();
                     if (code === 0x0d && data[i + 1] === '\n') i++;
                     i++;
@@ -1238,6 +1252,8 @@ class Shell extends EventEmitter {
             }
             if (code === 0x0c) {
                 this.stdout.write('\x1b[2J\x1b[H');
+                this._lastPromptRowOffset = 0;
+                this._lastPromptEndRowOffset = 0;
                 this._redrawPromptLine();
                 i++;
                 continue;
@@ -1247,6 +1263,8 @@ class Shell extends EventEmitter {
                 this._cursorPos = 0;
                 this._historyPos = null;
                 this._savedInput = null;
+                this._lastPromptRowOffset = 0;
+                this._lastPromptEndRowOffset = 0;
                 delete this._pendingLines;
                 this.stdout.write('^C\r\n');
                 this._redrawPromptLine();
@@ -1312,6 +1330,8 @@ class Shell extends EventEmitter {
             this._redrawPromptLine();
         } else if (options.length > 1) {
             this.stdout.write('\r\n' + options.join('  ') + '\r\n');
+            this._lastPromptRowOffset = 0;
+            this._lastPromptEndRowOffset = 0;
             this._redrawPromptLine();
         }
     }

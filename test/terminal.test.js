@@ -3,6 +3,8 @@ import path from 'path';
 import fs from 'fs';
 import Shell from '../index.js';
 import Terminal from '../lib/Terminal.js';
+import { ScreenBuffer } from '../lib/terminal/ScreenBuffer.js';
+import { DomRenderer, detectRowLinks } from '../lib/terminal/DomRenderer.js';
 import Pico from '../demo/pico.js';
 
 function createMockDom() {
@@ -64,6 +66,7 @@ function createMockDom() {
             }
         };
         Object.defineProperty(el, 'innerHTML', {
+            configurable: true,
             get() { return this._innerHTML; },
             set(v) { this._innerHTML = v; }
         });
@@ -1810,4 +1813,485 @@ describe('Output Typing Animation Suppression', () => {
         });
     });
 });
+
+describe('Interactive typing latency optimizations', () => {
+    beforeEach(() => {
+        createMockDom();
+    });
+
+    it('uses \\r\\x1b[K and dirties only the prompt row on single-line edits, while wrapped edits use \\x1b[J and cleanly erase shrunk lines', async () => {
+        const shell = new Shell({ filesystem: { root: {} }, cwd: '/root', hostname: 'brsh' });
+        const ready = waitForReady(shell);
+        const term = new Terminal({
+            el: document.createElement('div'),
+            cli: shell,
+            cols: 40,
+            rows: 24,
+            cursor: 'blink'
+        });
+        await ready;
+
+        const chunks = [];
+        shell.on('data', (chunk) => chunks.push(chunk));
+
+        const dirtySnapshots = [];
+        const origFlush = term.renderer.flushRender.bind(term.renderer);
+        term.renderer.flushRender = () => {
+            dirtySnapshots.push([...term.screen.dirtyRows]);
+            return origFlush();
+        };
+
+        try {
+            // 1. Single-line typing, arrowing, and backspace emit \r\x1b[K and only dirty row 0
+            chunks.length = 0;
+            dirtySnapshots.length = 0;
+            term.sendKey('a');
+            term.sendKey('b');
+            term.sendKey('c');
+            expect(chunks.length).toBe(3);
+            for (const c of chunks) {
+                expect(c).toContain('\r\x1b[K');
+                expect(c).not.toContain('\x1b[J');
+            }
+            expect(dirtySnapshots).toEqual([[0], [0], [0]]);
+
+            chunks.length = 0;
+            dirtySnapshots.length = 0;
+            term.sendKey('ArrowLeft');
+            term.sendKey('Backspace');
+            for (const c of chunks) {
+                expect(c).toContain('\r\x1b[K');
+                expect(c).not.toContain('\x1b[J');
+            }
+            expect(dirtySnapshots).toEqual([[0], [0]]);
+            expect(term.getLineText(0)).toBe('brsh:root$ ac');
+
+            // 2. Wrap past 40 columns onto row 1 ('brsh:root$ ac' is 13 chars; +30 = 43 chars, inserted before 'c')
+            for (const ch of '012345678901234567890123456789') term.sendKey(ch);
+            expect(shell._lastPromptEndRowOffset).toBe(1);
+            expect(shell._lastPromptRowOffset).toBe(1);
+            expect(term.getLineText(1)).toBe('89c');
+
+            // Move cursor back to row 0 (Ctrl+A) and kill rest of line (Ctrl+K) -> must emit \x1b[J and clear row 1
+            term.sendKey('a', { ctrl: true });
+            expect(shell._lastPromptRowOffset).toBe(0);
+            expect(shell._lastPromptEndRowOffset).toBe(1);
+
+            chunks.length = 0;
+            dirtySnapshots.length = 0;
+            term.sendKey('k', { ctrl: true });
+            expect(chunks.some(c => c.includes('\x1b[J'))).toBe(true);
+            expect(term.getLineText(0)).toBe('brsh:root$');
+            expect(term.getLineText(1)).toBe('');
+            expect(shell._lastPromptRowOffset).toBe(0);
+            expect(shell._lastPromptEndRowOffset).toBe(0);
+
+            // Subsequent single-line keystroke returns to \r\x1b[K and only dirties row 0
+            chunks.length = 0;
+            dirtySnapshots.length = 0;
+            term.sendKey('x');
+            expect(chunks[0]).toContain('\r\x1b[K');
+            expect(chunks[0]).not.toContain('\x1b[J');
+            expect(dirtySnapshots).toEqual([[0]]);
+
+            // 3. Ctrl+C on wrapped input resets both offsets to 0
+            for (const ch of '12345678901234567890123456789012345') term.sendKey(ch);
+            expect(shell._lastPromptEndRowOffset).toBe(1);
+            term.sendKey('c', { ctrl: true });
+            expect(shell._lastPromptRowOffset).toBe(0);
+            expect(shell._lastPromptEndRowOffset).toBe(0);
+
+            const rowAfterCtrlC = term.screen.cursorRow;
+            chunks.length = 0;
+            dirtySnapshots.length = 0;
+            term.sendKey('y');
+            expect(chunks[0]).toContain('\r\x1b[K');
+            expect(chunks[0]).not.toContain('\x1b[J');
+            expect(dirtySnapshots).toEqual([[rowAfterCtrlC]]);
+
+            // 4. Enter on wrapped input resets both offsets to 0 for the next prompt
+            for (const ch of '12345678901234567890123456789012345') term.sendKey(ch);
+            expect(shell._lastPromptEndRowOffset).toBe(1);
+            const cmdDone = waitForReady(shell);
+            term.sendKey('Enter');
+            await cmdDone;
+            expect(shell._lastPromptRowOffset).toBe(0);
+            expect(shell._lastPromptEndRowOffset).toBe(0);
+
+            const rowAfterEnter = term.screen.cursorRow;
+            chunks.length = 0;
+            dirtySnapshots.length = 0;
+            term.sendKey('z');
+            expect(chunks[0]).toContain('\r\x1b[K');
+            expect(chunks[0]).not.toContain('\x1b[J');
+            expect(dirtySnapshots).toEqual([[rowAfterEnter]]);
+        } finally {
+            term.destroy();
+        }
+    });
+
+    it('ScreenBuffer.eraseInDisplay skips already-blank rows and only marks modified rows dirty', () => {
+        const buf = new ScreenBuffer(20, 8);
+
+        // Populate rows 0, 2, 4 (styled space), and 5 (isWrapped); keep rows 1, 3, 6, 7 blank
+        buf.setCursor(0, 0);
+        for (const ch of 'row0') buf.putChar(ch);
+        buf.setCursor(2, 0);
+        for (const ch of 'row2') buf.putChar(ch);
+        buf.setCursor(4, 0);
+        buf.curBg = 2;
+        buf.putChar(' ');
+        buf.resetAttributes();
+        buf.grid[5].isWrapped = true;
+
+        const blankRow1 = buf.grid[1];
+        const blankRow3 = buf.grid[3];
+        const blankRow6 = buf.grid[6];
+        const blankRow7 = buf.grid[7];
+
+        buf.setCursor(0, 2);
+        buf.dirtyRows.clear();
+        buf.eraseInDisplay(0);
+
+        expect([...buf.dirtyRows].sort((a, b) => a - b)).toEqual([0, 2, 4, 5]);
+        expect(buf.grid[1]).toBe(blankRow1);
+        expect(buf.grid[3]).toBe(blankRow3);
+        expect(buf.grid[6]).toBe(blankRow6);
+        expect(buf.grid[7]).toBe(blankRow7);
+        expect(buf.getLineText(2)).toBe('');
+        expect(buf.grid[4][0].bg).toBeNull();
+        expect(buf.grid[5].isWrapped).toBe(false);
+
+        // Also test mode 1 (above cursor) and mode 2 (entire screen)
+        buf.setCursor(0, 0);
+        buf.eraseInLine(0);
+        buf.setCursor(1, 0);
+        for (const ch of 'top') buf.putChar(ch);
+        buf.setCursor(3, 0);
+        for (const ch of 'mid') buf.putChar(ch);
+        buf.setCursor(6, 0);
+        for (const ch of 'bot') buf.putChar(ch);
+
+        buf.setCursor(4, 2);
+        buf.dirtyRows.clear();
+        buf.eraseInDisplay(1);
+        expect([...buf.dirtyRows].sort((a, b) => a - b)).toEqual([1, 3, 4]);
+
+        buf.dirtyRows.clear();
+        buf.eraseInDisplay(2);
+        expect([...buf.dirtyRows]).toEqual([6]);
+    });
+
+    it('DomRenderer._renderRow skips redundant innerHTML writes and fast-paths detectRowLinks', () => {
+        const container = document.createElement('div');
+        const screen = new ScreenBuffer(40, 5);
+        const renderer = new DomRenderer(container, screen, { cursor: 'block' });
+        renderer.flushRender();
+
+        const writeCounts = renderer._rowElements.map((el) => {
+            let count = 0;
+            let val = el._innerHTML;
+            Object.defineProperty(el, 'innerHTML', {
+                configurable: true,
+                get() { return val; },
+                set(v) {
+                    count++;
+                    val = v;
+                    el._innerHTML = v;
+                }
+            });
+            return { get count() { return count; } };
+        });
+
+        for (const ch of 'hello') screen.putChar(ch);
+        renderer.flushRender();
+        expect(writeCounts[0].count).toBe(1);
+        expect(writeCounts[1].count).toBe(0);
+        expect(writeCounts[2].count).toBe(0);
+
+        // Re-dirtying row 0 and blank row 1 with unchanged state skips innerHTML writes
+        screen.dirtyRows.add(0);
+        screen.dirtyRows.add(1);
+        renderer.flushRender();
+        expect(writeCounts[0].count).toBe(1);
+        expect(writeCounts[1].count).toBe(0);
+
+        // Actual content change writes new HTML
+        screen.putChar('!');
+        renderer.flushRender();
+        expect(writeCounts[0].count).toBe(2);
+
+        // Clearing row 0 and hiding cursor writes empty string once, then caches ''
+        screen.setCursor(0, 0);
+        screen.eraseInLine(0);
+        screen.cursorVisible = false;
+        renderer.flushRender();
+        expect(writeCounts[0].count).toBe(3);
+        expect(renderer._rowElements[0].innerHTML).toBe('');
+
+        screen.dirtyRows.add(0);
+        renderer.flushRender();
+        expect(writeCounts[0].count).toBe(3);
+
+        // Reassigning container resets cache and renders into the new container
+        const nextContainer = document.createElement('div');
+        renderer.container = nextContainer;
+        screen.setCursor(0, 0);
+        for (const ch of 'new') screen.putChar(ch);
+        renderer.flushRender();
+        expect(nextContainer.children.length).toBe(5);
+        expect(renderer._rowElements[0].innerHTML).toContain('new');
+
+        // detectRowLinks fast paths: blank row, colon-free text, explicit OSC 8 link, and https URL
+        const blankBuf = new ScreenBuffer(25, 4);
+        expect(detectRowLinks(blankBuf.grid[0]).every(l => l === null)).toBe(true);
+
+        blankBuf.setCursor(0, 0);
+        for (const ch of 'plain command text') blankBuf.putChar(ch);
+        expect(detectRowLinks(blankBuf.grid[0]).every(l => l === null)).toBe(true);
+
+        blankBuf.setCursor(1, 0);
+        blankBuf.curLink = 'https://explicit.example';
+        for (const ch of 'click') blankBuf.putChar(ch);
+        blankBuf.curLink = null;
+        const explicitLinks = detectRowLinks(blankBuf.grid[1]);
+        expect(explicitLinks.slice(0, 5)).toEqual(new Array(5).fill('https://explicit.example'));
+        expect(explicitLinks[5]).toBeNull();
+
+        blankBuf.setCursor(2, 0);
+        for (const ch of 'go https://example.com!') blankBuf.putChar(ch);
+        const autoLinks = detectRowLinks(blankBuf.grid[2]);
+        expect(autoLinks.slice(3, 22)).toEqual(new Array(19).fill('https://example.com'));
+        expect(autoLinks[22]).toBeNull();
+    });
+
+    it('Terminal._autoScroll skips synchronous layout reads on same-line typing and scrolls on newlines/scrollback', async () => {
+        const makeLayoutSpyEl = () => {
+            let layoutReads = 0;
+            const scrollCalls = [];
+            const el = document.createElement('div');
+            Object.defineProperty(el, 'scrollTop', {
+                configurable: true,
+                get() { layoutReads++; return 100; }
+            });
+            Object.defineProperty(el, 'offsetHeight', {
+                configurable: true,
+                get() { layoutReads++; return 200; }
+            });
+            Object.defineProperty(el, 'scrollHeight', {
+                configurable: true,
+                get() { layoutReads++; return 300; }
+            });
+            el.scrollTo = (x, y) => { scrollCalls.push([x, y]); };
+            return {
+                el,
+                resetCounts() {
+                    layoutReads = 0;
+                    scrollCalls.length = 0;
+                },
+                get layoutReads() { return layoutReads; },
+                get scrollCalls() { return scrollCalls; }
+            };
+        };
+
+        // 1. Stream-only Terminal tests (same-line writes, newlines, and capped maxScrollback)
+        const spy = makeLayoutSpyEl();
+        const term = new Terminal({
+            el: spy.el,
+            Shell: false,
+            cols: 40,
+            rows: 5,
+            maxScrollback: 3
+        });
+
+        spy.resetCounts();
+        term.write('prompt$ ');
+        term.write('\r\x1b[Kprompt$ a');
+        term.write('\r\x1b[Kprompt$ ab');
+        expect(spy.layoutReads).toBe(0);
+        expect(spy.scrollCalls).toEqual([]);
+
+        term.writeln('line 1');
+        expect(spy.layoutReads).toBeGreaterThan(0);
+        expect(spy.scrollCalls).toEqual([[0, 300]]);
+
+        // Fill scrollback to maxScrollback (3) and land cursor at bottom row (4)
+        for (let i = 2; i <= 8; i++) {
+            term.writeln(`line ${i}`);
+        }
+        expect(term.screen.scrollback.length).toBe(3);
+        expect(term.screen.cursorRow).toBe(4);
+
+        // Same-line write on bottom row skips layout reads
+        spy.resetCounts();
+        term.write('\r\x1b[Kbottom$ hi');
+        expect(spy.layoutReads).toBe(0);
+        expect(spy.scrollCalls).toEqual([]);
+
+        // Scrolling when scrollback.length is already capped at maxScrollback still auto-scrolls via scrollCount
+        term.writeln('scrolls even when capped');
+        expect(term.screen.scrollback.length).toBe(3);
+        expect(spy.layoutReads).toBeGreaterThan(0);
+        expect(spy.scrollCalls).toEqual([[0, 300]]);
+        term.destroy();
+
+        // 2. Interactive Shell typing vs Enter
+        const shellSpy = makeLayoutSpyEl();
+        const shell = new Shell({ filesystem: { root: {} }, cwd: '/root', hostname: 'brsh' });
+        const ready = waitForReady(shell);
+        const shellTerm = new Terminal({
+            el: shellSpy.el,
+            cli: shell,
+            cols: 40,
+            rows: 10
+        });
+        await ready;
+
+        shellSpy.resetCounts();
+        for (const ch of 'echo ok') shellTerm.sendKey(ch);
+        expect(shellSpy.layoutReads).toBe(0);
+        expect(shellSpy.scrollCalls).toEqual([]);
+
+        const done = waitForReady(shell);
+        shellTerm.sendKey('Enter');
+        await done;
+        expect(shellSpy.layoutReads).toBeGreaterThan(0);
+        expect(shellSpy.scrollCalls.length).toBeGreaterThan(0);
+        shellTerm.destroy();
+    });
+
+    it('preserves DOM innerHTML parity across alt-screen enter, drawing, partial/full erases, cursor visibility, resize, and exit', async () => {
+        const shell = new Shell({ filesystem: { root: {} }, cwd: '/root', hostname: 'brsh' });
+        const ready = waitForReady(shell);
+        const term = new Terminal({
+            el: document.createElement('div'),
+            cli: shell,
+            cols: 40,
+            rows: 8,
+            cursor: 'block'
+        });
+        await ready;
+
+        try {
+            await shell.onCommand('echo primary-text');
+            await shell.onCommand('echo https://example.com');
+
+            expect(term.getLineText(1)).toBe('primary-text');
+            expect(term.getLineText(3)).toBe('https://example.com');
+            expect(term.getLineText(4)).toBe('brsh:root$');
+            expect(term.renderer._rowElements[3].innerHTML).toContain('<a href="https://example.com"');
+
+            const primaryHtml = term.renderer._rowElements.map((el) => el.innerHTML);
+            expect(primaryHtml[5]).toBe('');
+            expect(primaryHtml[6]).toBe('');
+            expect(primaryHtml[7]).toBe('');
+
+            // Enter alt screen and draw styled text, a hyperlink, and rows 2..3 while leaving rows 4..7 blank
+            term.write('\x1b[?1049h\x1b[2J\x1b[H');
+            term.write('\x1b[1;31mALT HEADER\x1b[0m\r\nRow 2 link: https://alt.example\r\nRow 3 line\r\nRow 4 line');
+
+            expect(term.screen.isAltScreen).toBe(true);
+            expect(term.renderer._rowElements[0].innerHTML).toContain('ansi-red-fg');
+            expect(term.renderer._rowElements[0].innerHTML).toContain('ALT HEADER');
+            expect(term.renderer._rowElements[1].innerHTML).toContain('<a href="https://alt.example"');
+            expect(term.renderer._rowElements[2].innerHTML).toContain('Row 3 line');
+            expect(term.renderer._rowElements[3].innerHTML).toContain('Row 4 line');
+            for (let r = 0; r < 8; r++) {
+                expect(term.renderer._rowElements[r].innerHTML).not.toContain('primary-text');
+                expect(term.renderer._rowElements[r].innerHTML).not.toContain('https://example.com');
+            }
+            for (let r = 4; r < 8; r++) {
+                expect(term.renderer._rowElements[r].innerHTML.trim()).toBe('');
+            }
+
+            // Hide cursor, then show cursor on blank row 5 (1-based row 6 col 5)
+            term.write('\x1b[?25l');
+            expect(term.renderer._rowElements.every((el) => !el.innerHTML.includes('terminal__cursor'))).toBe(true);
+            term.write('\x1b[?25h\x1b[6;5H');
+            expect(term.renderer._rowElements[5].innerHTML).toContain('terminal__cursor block');
+
+            // Partial erase from row 3 col 1 to end of display (\x1b[0J)
+            term.write('\x1b[3;1H\x1b[0J');
+            expect(term.renderer._rowElements[0].innerHTML).toContain('ALT HEADER');
+            expect(term.renderer._rowElements[1].innerHTML).toContain('<a href="https://alt.example"');
+            expect(term.renderer._rowElements[2].innerHTML).not.toContain('Row 3 line');
+            expect(term.renderer._rowElements[3].innerHTML).not.toContain('Row 4 line');
+
+            // Full erase (\x1b[2J\x1b[H)
+            term.write('\x1b[2J\x1b[H');
+            expect(term.renderer._rowElements.every((el) => !el.innerHTML.includes('ALT HEADER') && !el.innerHTML.includes('alt.example'))).toBe(true);
+            expect(term.renderer._rowElements[0].innerHTML).toContain('terminal__cursor block');
+
+            // Resize smaller and back while in alt screen
+            term.resize(30, 6);
+            term.write('\x1b[2;1HResized Alt');
+            expect(term.renderer._rowElements.length).toBe(6);
+            expect(term.renderer._rowHtmlCache.length).toBe(6);
+            expect(term.renderer._rowElements[1].innerHTML).toContain('Resized Alt');
+
+            term.resize(40, 8);
+            expect(term.renderer._rowElements.length).toBe(8);
+            expect(term.renderer._rowHtmlCache.length).toBe(8);
+
+            // Exit alt screen -> primary DOM innerHTML fully restored
+            term.write('\x1b[?1049l');
+            expect(term.screen.isAltScreen).toBe(false);
+            expect(term.renderer._rowElements.map((el) => el.innerHTML)).toEqual(primaryHtml);
+
+            // Typing on restored primary prompt updates DOM cleanly
+            term.sendKey('o');
+            term.sendKey('k');
+            expect(term.renderer._rowElements[4].innerHTML).toContain('brsh:root$ ok');
+            expect(term.renderer._rowElements[5].innerHTML).toBe('');
+            expect(term.renderer._rowElements[6].innerHTML).toBe('');
+            expect(term.renderer._rowElements[7].innerHTML).toBe('');
+        } finally {
+            term.destroy();
+        }
+    });
+
+    it('completes shell commands and renders trailing prompt cleanly when outputAnimation is "type"', async () => {
+        const shell = new Shell({ filesystem: { root: {} }, cwd: '/root', hostname: 'brsh' });
+        const ready = waitForReady(shell);
+        const term = new Terminal({
+            el: document.createElement('div'),
+            cli: shell,
+            cols: 60,
+            rows: 10,
+            outputAnimation: 'type',
+            animateSpeed: 5
+        });
+        await ready;
+
+        try {
+            const done = waitForReady(shell);
+            shell.onCommand('echo animated-hello');
+            await done;
+
+            const start = Date.now();
+            while (Date.now() - start < 500) {
+                if (!term._typeQueue && term._typeTimer === null && term.getScreenText().includes('animated-hello') && term.getScreenText().includes('brsh:root$')) {
+                    break;
+                }
+                await new Promise((r) => setTimeout(r, 15));
+            }
+
+            const screenText = term.getScreenText();
+            expect(screenText).toContain('animated-hello');
+            expect(screenText).toContain('brsh:root$');
+            expect(term.renderer._rowElements.some((el) => el.innerHTML.includes('animated-hello'))).toBe(true);
+            expect(term.renderer._rowElements.some((el) => el.innerHTML.includes('brsh:root$'))).toBe(true);
+
+            // Subsequent typing renders synchronously on the prompt row
+            term.sendKey('a');
+            expect(term.getScreenText()).toContain('brsh:root$ a');
+            expect(term.renderer._rowElements.some((el) => el.innerHTML.includes('brsh:root$ a'))).toBe(true);
+        } finally {
+            term.reset();
+            term.destroy();
+        }
+    });
+});
+
+
 

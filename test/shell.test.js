@@ -1027,7 +1027,7 @@ describe('multi-line entry at the prompt', () => {
         shell.stdinStream.pushData(text);
         await settle();
     };
-    const lastPrompt = () => screen.split('\r\x1b[J').pop();
+    const lastPrompt = () => screen.split(/\r\x1b\[[KJ]/).pop();
 
     it('shows a continuation prompt until the block is closed, then runs it', async () => {
         const lines = [];
