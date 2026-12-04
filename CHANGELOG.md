@@ -1,3 +1,10 @@
+## [3.11.8](https://github.com/eliotstocker/Brsh-JS/compare/v3.11.7...v3.11.8) (2026-12-04)
+
+
+### Performance Improvements
+
+* reduce terminal typing lag ([#38](https://github.com/eliotstocker/Brsh-JS/issues/38)) ([2a63b5f](https://github.com/eliotstocker/Brsh-JS/commit/2a63b5f5661b98a8482e19e4685ed64cc774995c))
+
 ## [3.11.7](https://github.com/eliotstocker/Brsh-JS/compare/v3.11.6...v3.11.7) (2026-12-03)
 
 
