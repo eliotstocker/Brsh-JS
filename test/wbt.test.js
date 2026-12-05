@@ -2537,6 +2537,20 @@ describe('WBT APT-style JSON registry & caching (/var/cache/wbt/registry.json)',
             expect(interactiveCount).toBe(0);
             expect(rawChunks.join('')).not.toContain('\x1b[?1049h');
             expect(nanoVer.output.join('\n')).toMatch(/GNU nano, version 8\.0/i);
+
+            // Short info flags like `nano -V` and `wbt run nano -V` print version and exit without entering alt-screen
+            const shortRaw = [];
+            const onShortRaw = (c) => shortRaw.push(String(c));
+            shell.stdout.on('data', onShortRaw);
+            const nanoShortVer = await run(shell, 'nano -V');
+            const wbtRunShortVer = await run(shell, 'wbt run nano -V');
+            shell.stdout.off('data', onShortRaw);
+
+            expect(nanoShortVer.exitCode).toBe(0);
+            expect(nanoShortVer.output.join('\n')).toMatch(/GNU nano, version 8\.0/i);
+            expect(wbtRunShortVer.exitCode).toBe(0);
+            expect(wbtRunShortVer.output.join('\n')).toMatch(/GNU nano, version 8\.0/i);
+            expect(shortRaw.join('')).not.toContain('\x1b[?1049h');
         }
     });
 });
