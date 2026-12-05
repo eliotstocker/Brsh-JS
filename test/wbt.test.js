@@ -2313,3 +2313,232 @@ describe('WBT filesystem installer architecture (installer, not runtime)', () =>
     });
 });
 
+describe('WBT APT-style JSON registry & caching (/var/cache/wbt/registry.json)', () => {
+    it('exports DEFAULT_REGISTRY_URL and loads DEFAULT_REGISTRY from lib/wbt/registry.json', () => {
+        expect(Wbt.DEFAULT_REGISTRY_URL).toBe('https://raw.githubusercontent.com/eliotstocker/Brsh-JS/main/lib/wbt/registry.json');
+        const rawJson = JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, '../lib/wbt/registry.json'), 'utf8'));
+        expect(Wbt.DEFAULT_REGISTRY).toEqual(rawJson);
+        expect(Wbt.DEFAULT_REGISTRY.vim).toBeDefined();
+        expect(Wbt.DEFAULT_REGISTRY.nano).toBeDefined();
+        expect(Wbt.DEFAULT_REGISTRY.doom).toBeDefined();
+    });
+
+    it('populates /var/cache/wbt/registry.json on cold cache, reuses it across calls, and refreshes on `wbt update`', async () => {
+        let fetchCount = 0;
+        let currentRemote = {
+            remotepkg: {
+                name: 'remotepkg',
+                bin: 'rpkg',
+                aliases: ['rp-alias'],
+                packageAliases: ['rp-pkg-alias'],
+                version: '1.0.0',
+                description: 'Initial remote package',
+                cdnUrl: 'https://cdn.example.com/rpkg.wasm',
+                wasmUrl: 'https://cdn.example.com/rpkg.wasm',
+                type: 'custom-wasm',
+                size: '10 KB'
+            }
+        };
+
+        const CachingWbt = Wbt.configure({
+            registryUrl: 'https://example.com/base-registry.json',
+            sources: [],
+            fetch: async (url) => {
+                if (url === 'https://example.com/base-registry.json') {
+                    fetchCount++;
+                    return {
+                        ok: true,
+                        status: 200,
+                        json: async () => currentRemote
+                    };
+                }
+                if (url === 'https://cdn.example.com/rpkg.wasm') {
+                    return {
+                        ok: true,
+                        status: 200,
+                        arrayBuffer: async () => MINIMAL_WASM_BYTES.buffer.slice(0)
+                    };
+                }
+                return { ok: false, status: 404 };
+            }
+        });
+
+        const shell = await createShell({ filesystem: { home: {} } });
+        shell.context.setCommand(CachingWbt);
+
+        expect(shell.context.fs.exists('/var/cache/wbt/registry.json')).toBe(false);
+
+        // Cold cache: fetches base registry once and caches it
+        const listRes = await run(shell, 'wbt list');
+        expect(listRes.exitCode).toBe(0);
+        expect(fetchCount).toBe(1);
+        expect(listRes.output.join('\n')).toContain('remotepkg/wasm 1.0.0');
+        expect(shell.context.fs.exists('/var/cache/wbt/registry.json')).toBe(true);
+
+        // Subsequent search/show/packageAlias lookups reuse cached JSON without extra fetches
+        const searchRes = await run(shell, 'wbt search remotepkg');
+        expect(searchRes.exitCode).toBe(0);
+        expect(fetchCount).toBe(1);
+        expect(searchRes.output.join('\n')).toContain('remotepkg/wasm');
+
+        const showAliasRes = await run(shell, 'wbt show rp-pkg-alias');
+        expect(showAliasRes.exitCode).toBe(0);
+        expect(fetchCount).toBe(1);
+        expect(showAliasRes.output.join('\n')).toContain('Package: remotepkg');
+        expect(showAliasRes.output.join('\n')).toContain('Version: 1.0.0');
+
+        // Upstream registry updates
+        currentRemote = {
+            remotepkg: {
+                ...currentRemote.remotepkg,
+                version: '2.0.0',
+                description: 'Updated remote package'
+            },
+            brandnew: {
+                name: 'brandnew',
+                bin: 'bnew',
+                aliases: ['bn'],
+                version: '3.1.0',
+                description: 'Newly added remote package',
+                cdnUrl: 'https://cdn.example.com/bnew.wasm',
+                wasmUrl: 'https://cdn.example.com/bnew.wasm',
+                type: 'custom-wasm'
+            }
+        };
+
+        const showMissingBeforeUpdate = await run(shell, 'wbt show brandnew');
+        expect(showMissingBeforeUpdate.exitCode).toBe(100);
+        expect(fetchCount).toBe(1);
+
+        // `wbt update` refreshes /var/cache/wbt/registry.json from upstream JSON
+        const updateRes = await run(shell, 'wbt update');
+        expect(updateRes.exitCode).toBe(0);
+        expect(fetchCount).toBe(2);
+        expect(updateRes.output.join('\n')).toContain('Get:1 https://example.com/base-registry.json Packages');
+        expect(updateRes.output.join('\n')).toContain('Reading package lists... Done');
+
+        const showUpdated = await run(shell, 'wbt show remotepkg');
+        expect(showUpdated.exitCode).toBe(0);
+        expect(showUpdated.output.join('\n')).toContain('Version: 2.0.0');
+        expect(showUpdated.output.join('\n')).toContain('Updated remote package');
+
+        const showNewAlias = await run(shell, 'wbt show bn');
+        expect(showNewAlias.exitCode).toBe(0);
+        expect(showNewAlias.output.join('\n')).toContain('Package: brandnew');
+
+        // Subsequent install uses updated cache without extra registry fetches
+        const installRes = await run(shell, 'wbt install rp-alias');
+        expect(installRes.exitCode).toBe(0);
+        expect(fetchCount).toBe(2);
+        expect(shell.context.fs.exists('/bin/rpkg')).toBe(true);
+        expect(shell.context.fs.exists('/bin/rp-alias')).toBe(true);
+
+        // Removing via alias works for dynamic cached packages too
+        const rmRes = await run(shell, 'wbt remove rp-alias');
+        expect(rmRes.exitCode).toBe(0);
+        expect(shell.context.fs.exists('/bin/rpkg')).toBe(false);
+        expect(shell.context.fs.exists('/bin/rp-alias')).toBe(false);
+    });
+
+    it('falls back cleanly to bundled lib/wbt/registry.json when remote JSON returns network error or 404', async () => {
+        const OfflineWbt = Wbt.configure({
+            registryUrl: 'https://example.com/unreachable-registry.json',
+            sources: [],
+            fetch: async () => {
+                throw new Error('Network offline');
+            }
+        });
+
+        const shell = await createShell({ filesystem: { home: {} } });
+        shell.context.setCommand(OfflineWbt);
+
+        const listRes = await run(shell, 'wbt list');
+        expect(listRes.exitCode).toBe(0);
+        expect(listRes.output.join('\n')).toContain('vim/wasm 9.1.0700');
+        expect(listRes.output.join('\n')).toContain('nano/wasm 8.0.1');
+        expect(listRes.output.join('\n')).toContain('doom/wasm 1.0.0');
+        expect(shell.context.fs.exists('/var/cache/wbt/registry.json')).toBe(true);
+
+        const helpRes = await run(shell, 'wbt --help');
+        expect(helpRes.exitCode).toBe(0);
+        const helpText = helpRes.output.join('\n');
+        expect(helpText).toContain('vim');
+        expect(helpText).toContain('nano');
+        expect(helpText).toContain('doom');
+    });
+
+    it('skips redundant JS loadModule() import on pure custom-wasm packages once .wasm bytes are fetched', async () => {
+        let loaderCalls = 0;
+        const PureWasmWbt = Wbt.configure({
+            registryUrl: false,
+            sources: [],
+            moduleLoader: async () => {
+                loaderCalls++;
+                return null;
+            },
+            fetch: async (url) => {
+                if (url.endsWith('.wasm')) {
+                    return {
+                        ok: true,
+                        status: 200,
+                        arrayBuffer: async () => MINIMAL_WASM_BYTES.buffer.slice(0)
+                    };
+                }
+                return { ok: false, status: 404 };
+            }
+        });
+
+        const shell = await createShell({ filesystem: { home: {} } });
+        shell.context.setCommand(PureWasmWbt);
+
+        const installRes = await run(shell, 'wbt install vim');
+        expect(installRes.exitCode).toBe(0);
+        expect(loaderCalls).toBe(0);
+        expect(shell.context.fs.exists('/usr/lib/vim/vim.wasm')).toBe(true);
+    });
+
+    it('treats vim -v as interactive Vi mode while keeping vim --version/--help and nano --version non-interactive', async () => {
+        const shell = await createShell({ filesystem: { home: {} } });
+        shell.context.setCommand(createTestWbt());
+
+        await run(shell, 'wbt install vim');
+        const VimCmd = shell._resolveCommandFromPath('/bin/vim');
+        expect(VimCmd).toBeDefined();
+
+        expect(new VimCmd([], shell.context).interactive).toBe(true);
+        expect(new VimCmd(['/file.txt'], shell.context).interactive).toBe(true);
+        expect(new VimCmd(['-v', '/file.txt'], shell.context).interactive).toBe(true);
+        expect(new VimCmd(['-V'], shell.context).interactive).toBe(true);
+        expect(new VimCmd(['--version'], shell.context).interactive).toBe(false);
+        expect(new VimCmd(['--help'], shell.context).interactive).toBe(false);
+        expect(new VimCmd(['-h'], shell.context).interactive).toBe(false);
+
+        const BaseWbt = createTestWbt();
+        expect(new BaseWbt(['run', 'vim'], shell.context).interactive).toBe(true);
+        expect(new BaseWbt(['run', 'vim', '-v'], shell.context).interactive).toBe(true);
+        expect(new BaseWbt(['run', 'vim', '--version'], shell.context).interactive).toBe(false);
+        expect(new BaseWbt(['run', 'vim', '--help'], shell.context).interactive).toBe(false);
+
+        // Verify nano --version neither emits interactive nor enters alt-screen
+        if (NANO_WASM_BYTES) {
+            await run(shell, 'wbt install nano');
+            let interactiveCount = 0;
+            const onInteractive = () => { interactiveCount++; };
+            shell.on('interactive', onInteractive);
+            const rawChunks = [];
+            const onRaw = (c) => rawChunks.push(String(c));
+            shell.stdout.on('data', onRaw);
+
+            const nanoVer = await run(shell, 'nano --version');
+            shell.stdout.off('data', onRaw);
+            shell.removeListener('interactive', onInteractive);
+
+            expect(nanoVer.exitCode).toBe(0);
+            expect(interactiveCount).toBe(0);
+            expect(rawChunks.join('')).not.toContain('\x1b[?1049h');
+            expect(nanoVer.output.join('\n')).toMatch(/GNU nano, version 8\.0/i);
+        }
+    });
+});
+
+
