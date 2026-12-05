@@ -261,7 +261,7 @@ Scripts run in a sub-shell and do not share context with the parent. To persist 
 
 ## Web Binary Tool (`wbt`) — Optional WASM Binary Manager
 
-`wbt` is an optional, APT-style binary manager for `brsh` that lets users install and run WebAssembly binaries (such as `nano`, `doom` / `freedoom`, `wllama`, `sqlite3`, `assemblyscript` / `asc`, `jq`, `python3`, `duckdb`, `graphviz`, `ffmpeg`, `wabt`, `quickjs`, `lua`, or custom `.wasm`/`.wat`/ESM URLs). It is **not** included in the default shell bundle unless you explicitly register it.
+`wbt` is an optional, APT-style binary manager for `brsh` that lets users install and run WebAssembly binaries (such as `vim`, `nano`, `doom` / `freedoom`, `wllama`, `sqlite3`, `assemblyscript` / `asc`, `jq`, `python3`, `duckdb`, `graphviz`, `ffmpeg`, `wabt`, `quickjs`, `lua`, or custom `.wasm`/`.wat`/ESM URLs). Like `apt`, `wbt` pulls the package index from JSON (`registryUrl` / `sources`) and caches it in `/var/cache/wbt/registry.json` (refreshable via `wbt update`, with the bundled registry as offline fallback). It is **not** included in the default shell bundle unless you explicitly register it.
 
 ### Enabling `wbt`
 
@@ -282,23 +282,27 @@ const Wbt = require('brsh/wbt');
 const shell = new Shell({ filesystem: {} });
 shell.context.setCommand(Wbt);
 
-// Optional: customize registry or sources
-const CustomWbt = Wbt.configure({ registry: { /* custom packages */ } });
+// Optional: customize registry, registryUrl, or extra sources
+const CustomWbt = Wbt.configure({
+    registry: { /* custom packages */ },
+    // registryUrl: 'https://example.com/registry.json',
+    // sources: ['https://example.com/extra-packages.json']
+});
 ```
 
 ### Pre-Installing Packages Prior to Container Packaging (Developer Workflow)
 
-To ship pre-installed packages (such as `nano`, `doom`, `sqlite3`, or `wllama`) in your `.brfs` binary container without needing users to run `wbt` in the browser or bundling `wbt` at runtime:
+To ship pre-installed packages (such as `vim`, `nano`, `doom`, `sqlite3`, or `wllama`) in your `.brfs` binary container without needing users to run `wbt` in the browser or bundling `wbt` at runtime:
 
 ```shell
 # 1. Install packages into your local filesystem root
-npx wbt --root ./my-filesystem install nano doom wllama sqlite3
+npx wbt --root ./my-filesystem install vim nano doom wllama sqlite3
 
 # 2. Package into a standalone .brfs container
 exportFileSystem ./my-filesystem -o ./dist/fs.brfs
 ```
 
-When booted in the browser (`new Shell({ filesystem: '/dist/fs.brfs' })`), `nano`, `doom`, `sqlite3`, and `wllama` run immediately as native commands from `/bin` without `wbt` or extra network requests.
+When booted in the browser (`new Shell({ filesystem: '/dist/fs.brfs' })`), `vim`, `nano`, `doom`, `sqlite3`, and `wllama` run immediately as native commands from `/bin` without `wbt` or extra network requests.
 
 ### Loading WASM CLI Tools without `wbt` (Base Shell)
 
@@ -325,18 +329,19 @@ shell.onCommand('tool.wasm --help');
 wbt list
 wbt list --installed
 
-# Search, inspect, and update package lists
+# Search, inspect, and update package lists (pulls & caches /var/cache/wbt/registry.json)
 wbt search sql
 wbt show sqlite3
 wbt update
 
 # Install curated WASM packages into /bin
-wbt install nano doom wllama sqlite3 assemblyscript jq python3 duckdb graphviz ffmpeg wabt quickjs lua
+wbt install vim nano doom wllama sqlite3 assemblyscript jq python3 duckdb graphviz ffmpeg wabt quickjs lua
 
 # Run a package directly without permanently installing it
 wbt run jq -r ".name" package.json
 
-# Run GNU nano text editor (compiled to WebAssembly with wide-char ncurses and built-in terminfo)
+# Run Vim 9.1 or GNU nano text editors (compiled to WebAssembly with wide-char ncurses and built-in terminfo)
+vim /home/hello.txt
 nano /home/hello.txt
 
 # Play Doom in 24-bit ANSI TrueColor (`freedoom` downloads & caches Freedoom Phase 1/2 WAD into /usr/share/games/doom/)
