@@ -1,3 +1,5 @@
+<img src="assets/logo.png" alt="BRowserSHell (brsh)" width="420">
+
 # BRowserSHell (brsh)
 [![npm version](https://badge.fury.io/js/brsh.svg)](https://badge.fury.io/js/brsh)
 
