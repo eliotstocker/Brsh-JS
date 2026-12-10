@@ -748,7 +748,15 @@ class Shell extends EventEmitter {
 
         this.runningCommand = instance;
         this._syncCommandDimensions(instance);
+        let emittedInteractive = false;
+        const emitInteractiveOnce = () => {
+            if (!emittedInteractive) {
+                emittedInteractive = true;
+                this.emit('interactive');
+            }
+        };
         if(this.runningCommand.on) {
+            this.runningCommand.on('interactive', emitInteractiveOnce);
             this.runningCommand.on('flush', lines => {
                 lines.forEach(routeLine);
             });
@@ -789,7 +797,7 @@ class Shell extends EventEmitter {
             });
         }
         if (instance.interactive) {
-            this.emit('interactive');
+            emitInteractiveOnce();
         }
 
         return instance.runCommand().then(result => {
@@ -1547,6 +1555,13 @@ class Shell extends EventEmitter {
             }
         };
 
+        let emittedInteractive = false;
+        const emitInteractiveOnce = () => {
+            if (!emittedInteractive) {
+                emittedInteractive = true;
+                this.emit('interactive');
+            }
+        };
         if (instance.on) {
             instance.on('flush', lines => {
                 lines.forEach(({ type, string }) => {
@@ -1580,6 +1595,7 @@ class Shell extends EventEmitter {
             });
 
             if (inherit) {
+                instance.on('interactive', emitInteractiveOnce);
                 instance.on('token', token => {
                     this.emit('token', token);
                 });
@@ -1590,7 +1606,7 @@ class Shell extends EventEmitter {
         if (inherit) {
             this.runningCommand = instance;
             if (instance.interactive) {
-                this.emit('interactive');
+                emitInteractiveOnce();
             }
         }
 
